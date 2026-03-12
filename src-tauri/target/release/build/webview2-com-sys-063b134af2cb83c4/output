@@ -1,0 +1,2 @@
+cargo:rustc-link-search=native=C:\Users\16459\.openclaw\workspace\aclaw-projects\aclaw-desktop\src-tauri\target\release\build\webview2-com-sys-063b134af2cb83c4\out\x64
+cargo:rustc-link-lib=advapi32
