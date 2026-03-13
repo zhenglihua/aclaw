@@ -71,6 +71,7 @@ pub struct GuardState {
     config: Mutex<GuardConfig>,
     is_running: AtomicBool,
     app_handle: Mutex<Option<AppHandle>>,
+    guard_bypass: Mutex<bool>, // 守护绕过标记，true 时跳过守护检测
 }
 
 impl GuardState {
@@ -79,6 +80,7 @@ impl GuardState {
             config: Mutex::new(GuardConfig::default()),
             is_running: AtomicBool::new(false),
             app_handle: Mutex::new(None),
+            guard_bypass: Mutex::new(false),
         }
     }
 }
@@ -133,8 +135,15 @@ async fn check_gateway_running(url: &str) -> bool {
     }
 }
 
-async fn start_gateway() -> Result<(), String> {
+async fn start_gateway(state: Arc<GuardState>) -> Result<(), String> {
     write_log("执行命令(静默): openclaw gateway --port 18789");
+    
+    // 清除守护 bypass 模式
+    {
+        let mut bypass = state.guard_bypass.lock().await;
+        *bypass = false;
+        write_log("守护 bypass 已清除");
+    }
     
     let output = tokio::process::Command::new("powershell")
         .args(["-Command", "Start-Process", "D:\\vueProject\\nodejs\\node_global\\openclaw.cmd", "-ArgumentList", "gateway,--port,18789", "-WindowStyle", "Hidden"])
@@ -158,6 +167,47 @@ async fn start_gateway() -> Result<(), String> {
     }
 }
 
+// 停止 Gateway
+async fn stop_gateway(state: Arc<GuardState>) -> Result<(), String> {
+    write_log("手动停止 Gateway，设置守护 bypass");
+    
+    // 先设置守护 bypass = true（跳过守护检测）
+    {
+        let mut bypass = state.guard_bypass.lock().await;
+        *bypass = true;
+        write_log("守护已设置为 bypass 模式");
+    }
+    
+    // 首先尝试使用 openclaw gateway stop 命令
+    let _ = tokio::process::Command::new("D:\\vueProject\\nodejs\\node_global\\openclaw.cmd")
+        .args(["gateway", "stop"])
+        .output()
+        .await;
+    
+    // 等待一下
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    
+    // 直接通过端口终止进程
+    let kill_result = tokio::process::Command::new("powershell")
+        .args(["-Command", 
+            "$p = netstat -ano | findstr ':18789.*LISTENING' | select -First 1; if($p -match '\\s(\\d+)\\s*$'){ taskkill /F /PID $Matches[1] }"])
+        .output()
+        .await;
+    
+    match kill_result {
+        Ok(output) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            write_log(&format!("停止结果: {}", stdout));
+        }
+        Err(e) => {
+            write_log(&format!("停止命令执行失败: {}", e));
+        }
+    }
+    
+    write_log("Gateway 已停止，守护 bypass 已开启");
+    Ok(())
+}
+
 async fn guard_monitor_task(state: Arc<GuardState>) {
     loop {
         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -167,12 +217,19 @@ async fn guard_monitor_task(state: Arc<GuardState>) {
             continue;
         }
         
+        // 检查守护是否处于 bypass 模式
+        let bypass = *state.guard_bypass.lock().await;
+        if bypass {
+            // bypass 模式下跳过守护检测
+            continue;
+        }
+        
         let is_running = check_gateway_running(&config.gateway_url).await;
         state.is_running.store(is_running, Ordering::SeqCst);
         
         if !is_running {
             write_log("Gateway 未运行，正在尝试启动...");
-            if let Err(e) = start_gateway().await {
+            if let Err(e) = start_gateway(state.clone()).await {
                 log::error!("启动 Gateway 失败: {}", e);
             } else {
                 log::info!("Gateway 已启动");
@@ -232,8 +289,13 @@ async fn check_gateway_status(state: State<'_, Arc<GuardState>>) -> Result<bool,
 }
 
 #[tauri::command]
-async fn start_gateway_command() -> Result<(), String> {
-    start_gateway().await
+async fn start_gateway_command(state: State<'_, Arc<GuardState>>) -> Result<(), String> {
+    start_gateway(state.inner().clone()).await
+}
+
+#[tauri::command]
+async fn stop_gateway_command(state: State<'_, Arc<GuardState>>) -> Result<(), String> {
+    stop_gateway(state.inner().clone()).await
 }
 
 #[tauri::command]
@@ -241,6 +303,13 @@ async fn set_guard_enabled(
     state: State<'_, Arc<GuardState>>,
     enabled: bool,
 ) -> Result<(), String> {
+    // 清除守护 bypass 模式，恢复正常守护逻辑
+    {
+        let mut bypass = state.guard_bypass.lock().await;
+        *bypass = false;
+    }
+    write_log("守护状态切换，bypass 已清除");
+    
     let mut config = state.config.lock().await;
     config.enabled = enabled;
     save_guard_config(&config)?;
@@ -250,10 +319,12 @@ async fn set_guard_enabled(
 // 创建托盘菜单
 fn create_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let show_i = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
-    let guard_i = MenuItem::with_id(app, "guard", "开启/关闭守护", true, None::<&str>)?;
+    let start_i = MenuItem::with_id(app, "start", "🚀 启动 Gateway", true, None::<&str>)?;
+    let stop_i = MenuItem::with_id(app, "stop", "⏹️ 停止 Gateway", true, None::<&str>)?;
+    let guard_i = MenuItem::with_id(app, "guard", "🛡️ 开启/关闭守护", true, None::<&str>)?;
     let quit_i = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     
-    Menu::with_items(app, &[&show_i, &guard_i, &quit_i])
+    Menu::with_items(app, &[&show_i, &start_i, &stop_i, &guard_i, &quit_i])
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -310,6 +381,30 @@ pub fn run() {
                                 let _ = window.show();
                                 let _ = window.set_focus();
                             }
+                        }
+                        "start" => {
+                            write_log("托盘菜单: 启动 Gateway");
+                            let app_clone = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let state = app_clone.state::<Arc<GuardState>>();
+                                if let Err(e) = start_gateway(state.inner().clone()).await {
+                                    write_log(&format!("启动失败: {}", e));
+                                } else {
+                                    let _ = app_clone.emit("gateway-started", ());
+                                }
+                            });
+                        }
+                        "stop" => {
+                            write_log("托盘菜单: 停止 Gateway");
+                            let app_clone = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let state = app_clone.state::<Arc<GuardState>>();
+                                if let Err(e) = stop_gateway(state.inner().clone()).await {
+                                    write_log(&format!("停止失败: {}", e));
+                                } else {
+                                    let _ = app_clone.emit("gateway-stopped", ());
+                                }
+                            });
                         }
                         "guard" => {
                             // 切换守护状态
@@ -372,6 +467,7 @@ pub fn run() {
             get_guard_status,
             check_gateway_status,
             start_gateway_command,
+            stop_gateway_command,
             set_guard_enabled,
         ])
         .run(tauri::generate_context!())

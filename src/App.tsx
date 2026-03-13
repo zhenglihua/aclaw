@@ -193,6 +193,32 @@ function App() {
     }
   };
 
+  // 启动 Gateway
+  const handleStart = async () => {
+    setLoading(true);
+    try {
+      await invoke('start_gateway_command');
+      // 等待几秒后刷新状态
+      setTimeout(() => checkStatus(), 3000);
+    } catch (e) {
+      console.error('Failed to start:', e);
+    }
+    setLoading(false);
+  };
+
+  // 停止 Gateway
+  const handleStop = async () => {
+    setLoading(true);
+    try {
+      await invoke('stop_gateway_command');
+      // 等待几秒后刷新状态
+      setTimeout(() => checkStatus(), 3000);
+    } catch (e) {
+      console.error('Failed to stop:', e);
+    }
+    setLoading(false);
+  };
+
   const renderContent = () => {
     switch (activeTab) {
       case 'home':
@@ -222,6 +248,23 @@ function App() {
             </div>
 
             <div className="quick-actions">
+              {!status.running ? (
+                <button 
+                  className="btn-primary" 
+                  onClick={handleStart}
+                  disabled={loading}
+                >
+                  {loading ? '启动中...' : '启动'}
+                </button>
+              ) : (
+                <button 
+                  className="btn-warning" 
+                  onClick={handleStop}
+                  disabled={loading}
+                >
+                  {loading ? '停止中...' : '停止'}
+                </button>
+              )}
               <button 
                 className={guard.enabled ? "btn-warning" : "btn-primary"} 
                 onClick={toggleGuard}
@@ -229,7 +272,7 @@ function App() {
                 {guard.enabled ? '关闭守护' : '开启守护'}
               </button>
               <button className="btn-secondary" onClick={checkStatus} disabled={loading}>
-                {loading ? '刷新' : '刷新'}
+                刷新
               </button>
             </div>
           </div>
