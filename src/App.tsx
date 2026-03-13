@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { Command } from '@tauri-apps/plugin-shell';
 
 type Tab = 'home' | 'install' | 'status' | 'config' | 'troubleshoot' | 'upgrade';
 
@@ -9,14 +10,110 @@ interface OpenClawStatus {
   gatewayPort: number;
 }
 
-function App() {
-  const [activeTab, setActiveTab] = useState<Tab>('home');
-  const [status, _setStatus] = useState<OpenClawStatus>({
+async function checkOpenClawStatus(): Promise<OpenClawStatus> {
+  const status: OpenClawStatus = {
     installed: false,
     running: false,
-    version: '1.0.0',
+    version: '未知',
+    gatewayPort: 18789,
+  };
+
+  try {
+    // Check if openclaw is installed
+    const versionCmd = Command.create('openclaw-version');
+    const versionOutput = await versionCmd.execute();
+    if (versionOutput.code === 0) {
+      status.installed = true;
+      // Parse version from output like "OpenClaw 2026.3.11"
+      const match = versionOutput.stdout.match(/OpenClaw\s+(\d+\.\d+\.\d+)/);
+      if (match) {
+        status.version = match[1];
+      }
+    }
+  } catch (e) {
+    console.log('OpenClaw not installed:', e);
+  }
+
+  try {
+    // Check if Gateway is running (port 18789)
+    const statusCmd = Command.create('openclaw-status');
+    const statusOutput = await statusCmd.execute();
+    if (statusOutput.stdout.includes('LISTENING')) {
+      status.running = true;
+    }
+  } catch (e) {
+    console.log('Gateway not running:', e);
+  }
+
+  return status;
+}
+
+async function startOpenClaw() {
+  try {
+    const cmd = Command.create('openclaw-start');
+    await cmd.execute();
+    return true;
+  } catch (e) {
+    console.error('Failed to start:', e);
+    return false;
+  }
+}
+
+async function stopOpenClaw() {
+  try {
+    const cmd = Command.create('openclaw-stop');
+    await cmd.execute();
+    return true;
+  } catch (e) {
+    console.error('Failed to stop:', e);
+    return false;
+  }
+}
+
+function App() {
+  const [activeTab, setActiveTab] = useState<Tab>('home');
+  const [status, setStatus] = useState<OpenClawStatus>({
+    installed: false,
+    running: false,
+    version: '检测中...',
     gatewayPort: 18789,
   });
+  const [loading, setLoading] = useState(false);
+  const [actionLoading, setActionLoading] = useState(false);
+
+  // Check status on mount
+  useEffect(() => {
+    checkStatus();
+  }, []);
+
+  const checkStatus = async () => {
+    setLoading(true);
+    try {
+      const s = await checkOpenClawStatus();
+      setStatus(s);
+    } catch (e) {
+      console.error('Failed to check status:', e);
+    }
+    setLoading(false);
+  };
+
+  const handleStart = async () => {
+    setActionLoading(true);
+    const success = await startOpenClaw();
+    if (success) {
+      await checkStatus();
+    }
+    setActionLoading(false);
+  };
+
+  const handleStop = async () => {
+    setActionLoading(true);
+    const success = await stopOpenClaw();
+    if (success) {
+      await checkStatus();
+    }
+    setActionLoading(false);
+  };
 
   const renderContent = () => {
     switch (activeTab) {
@@ -31,13 +128,13 @@ function App() {
               <div className="status-item">
                 <span className="label">安装状态</span>
                 <span className={`value ${status.installed ? 'success' : 'warning'}`}>
-                  {status.installed ? '已安装' : '未安装'}
+                  {loading ? '检测中...' : status.installed ? '已安装' : '未安装'}
                 </span>
               </div>
               <div className="status-item">
                 <span className="label">运行状态</span>
                 <span className={`value ${status.running ? 'success' : 'error'}`}>
-                  {status.running ? '运行中' : '未运行'}
+                  {loading ? '检测中...' : status.running ? '运行中' : '未运行'}
                 </span>
               </div>
               <div className="status-item">
@@ -52,12 +149,27 @@ function App() {
                   一键安装
                 </button>
               ) : !status.running ? (
-                <button className="btn-primary">启动服务</button>
+                <button 
+                  className="btn-primary" 
+                  onClick={handleStart}
+                  disabled={actionLoading}
+                >
+                  {actionLoading ? '启动中...' : '启动服务'}
+                </button>
               ) : (
-                <button className="btn-secondary">停止服务</button>
+                <button 
+                  className="btn-secondary"
+                  onClick={handleStop}
+                  disabled={actionLoading}
+                >
+                  {actionLoading ? '停止中...' : '停止服务'}
+                </button>
               )}
               <button className="btn-secondary" onClick={() => setActiveTab('status')}>
                 查看状态
+              </button>
+              <button className="btn-secondary" onClick={checkStatus} disabled={loading}>
+                {loading ? '刷新中...' : '刷新状态'}
               </button>
             </div>
           </div>
@@ -121,18 +233,20 @@ function App() {
               
               <div className="status-card-large">
                 <div className="card-icon">🧩</div>
-                <h3>插件</h3>
-                <p>加载中...</p>
+                <h3>版本</h3>
+                <p>{status.version}</p>
               </div>
               
               <div className="status-card-large">
                 <div className="card-icon">💬</div>
-                <h3>通道</h3>
-                <p>查看详情</p>
+                <h3>安装状态</h3>
+                <p>{status.installed ? '已安装' : '未安装'}</p>
               </div>
             </div>
 
-            <button className="btn-secondary">刷新状态</button>
+            <button className="btn-secondary" onClick={checkStatus} disabled={loading}>
+              {loading ? '刷新中...' : '刷新状态'}
+            </button>
           </div>
         );
 
