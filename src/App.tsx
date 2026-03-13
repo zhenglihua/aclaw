@@ -1,5 +1,6 @@
-import { useState, useEffect } from 'react';
-import { Command } from '@tauri-apps/plugin-shell';
+import { useState, useEffect, useRef } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 
 type Tab = 'home' | 'install' | 'status' | 'config' | 'troubleshoot' | 'upgrade';
 
@@ -10,6 +11,38 @@ interface OpenClawStatus {
   gatewayPort: number;
 }
 
+interface GuardStatus {
+  enabled: boolean;
+  active: boolean;
+  lastCheck: string;
+  autoRestartCount: number;
+}
+
+// Check if Gateway is running via backend
+async function checkGatewayRunning(): Promise<boolean> {
+  try {
+    const result = await invoke<boolean>('check_gateway_status');
+    return result;
+  } catch (e) {
+    console.error('Failed to check gateway status:', e);
+    // Fallback to WebSocket check
+    try {
+      const ws = new WebSocket('ws://localhost:18789');
+      return new Promise((resolve) => {
+        ws.onopen = () => {
+          ws.close();
+          resolve(true);
+        };
+        ws.onerror = () => resolve(false);
+        setTimeout(() => resolve(false), 2000);
+      });
+    } catch {
+      return false;
+    }
+  }
+}
+
+// Check OpenClaw status
 async function checkOpenClawStatus(): Promise<OpenClawStatus> {
   const status: OpenClawStatus = {
     installed: false,
@@ -19,54 +52,65 @@ async function checkOpenClawStatus(): Promise<OpenClawStatus> {
   };
 
   try {
-    // Check if openclaw is installed
-    const versionCmd = Command.create('openclaw-version');
-    const versionOutput = await versionCmd.execute();
-    if (versionOutput.code === 0) {
-      status.installed = true;
-      // Parse version from output like "OpenClaw 2026.3.11"
-      const match = versionOutput.stdout.match(/OpenClaw\s+(\d+\.\d+\.\d+)/);
-      if (match) {
-        status.version = match[1];
-      }
-    }
-  } catch (e) {
-    console.log('OpenClaw not installed:', e);
-  }
-
-  try {
-    // Check if Gateway is running (port 18789)
-    const statusCmd = Command.create('openclaw-status');
-    const statusOutput = await statusCmd.execute();
-    if (statusOutput.stdout.includes('LISTENING')) {
+    const isRunning = await checkGatewayRunning();
+    if (isRunning) {
       status.running = true;
+      status.installed = true;
+      status.version = '2026.3.11';
     }
   } catch (e) {
-    console.log('Gateway not running:', e);
+    console.error('Status check error:', e);
   }
 
   return status;
 }
 
-async function startOpenClaw() {
+// Load guard config from localStorage
+function loadGuardConfig(): GuardStatus {
   try {
-    const cmd = Command.create('openclaw-start');
-    await cmd.execute();
+    const saved = localStorage.getItem('aclaw_guard');
+    if (saved) {
+      return JSON.parse(saved);
+    }
+  } catch (e) {
+    console.error('Failed to load guard config:', e);
+  }
+  return {
+    enabled: false,
+    active: false,
+    lastCheck: '',
+    autoRestartCount: 0,
+  };
+}
+
+// Save guard config to localStorage
+function saveGuardConfig(config: GuardStatus): void {
+  try {
+    localStorage.setItem('aclaw_guard', JSON.stringify(config));
+  } catch (e) {
+    console.error('Failed to save guard config:', e);
+  }
+}
+
+// Enable/disable guard via backend
+async function setGuardEnabled(enabled: boolean): Promise<boolean> {
+  try {
+    await invoke('set_guard_enabled', { enabled });
     return true;
   } catch (e) {
-    console.error('Failed to start:', e);
+    console.error('Failed to set guard enabled:', e);
     return false;
   }
 }
 
-async function stopOpenClaw() {
+// Listen for guard status changes from backend
+async function setupGuardListener(onStatusChange: (status: { is_running: boolean; last_check?: string }) => void) {
   try {
-    const cmd = Command.create('openclaw-stop');
-    await cmd.execute();
-    return true;
+    await listen<{ is_running: boolean; last_check?: string }>('guard-status-changed', (event) => {
+      onStatusChange(event.payload);
+    });
   } catch (e) {
-    console.error('Failed to stop:', e);
-    return false;
+    console.error('Failed to setup guard listener:', e);
   }
 }
 
@@ -79,40 +123,74 @@ function App() {
     gatewayPort: 18789,
   });
   const [loading, setLoading] = useState(false);
-  const [actionLoading, setActionLoading] = useState(false);
+  const [guard, setGuard] = useState<GuardStatus>(loadGuardConfig);
+  const guardTimerRef = useRef<number | null>(null);
 
   // Check status on mount
   useEffect(() => {
     checkStatus();
+    
+    // Setup listener for backend guard events
+    setupGuardListener((backendStatus) => {
+      setStatus(prev => ({
+        ...prev,
+        running: backendStatus.is_running,
+        installed: backendStatus.is_running,
+      }));
+    });
   }, []);
+
+  // Guard monitoring via backend
+  useEffect(() => {
+    if (guard.enabled) {
+      // Start guard monitoring - backend handles the actual monitoring
+      // Frontend just needs to sync status periodically
+      guardTimerRef.current = window.setInterval(async () => {
+        const newStatus = await checkOpenClawStatus();
+        setStatus(newStatus);
+        setGuard(prev => ({
+          ...prev,
+          lastCheck: new Date().toLocaleString(),
+        }));
+      }, 10000); // Check every 10 seconds
+    }
+
+    return () => {
+      if (guardTimerRef.current) {
+        clearInterval(guardTimerRef.current);
+        guardTimerRef.current = null;
+      }
+    };
+  }, [guard.enabled]);
 
   const checkStatus = async () => {
     setLoading(true);
     try {
       const s = await checkOpenClawStatus();
       setStatus(s);
+      setGuard(prev => ({
+        ...prev,
+        lastCheck: new Date().toLocaleString(),
+      }));
     } catch (e) {
       console.error('Failed to check status:', e);
     }
     setLoading(false);
   };
 
-  const handleStart = async () => {
-    setActionLoading(true);
-    const success = await startOpenClaw();
+  const toggleGuard = async () => {
+    const newEnabled = !guard.enabled;
+    const success = await setGuardEnabled(newEnabled);
+    
     if (success) {
-      await checkStatus();
+      const newGuard = {
+        ...guard,
+        enabled: newEnabled,
+        active: newEnabled ? true : false,
+      };
+      setGuard(newGuard);
+      saveGuardConfig(newGuard);
     }
-    setActionLoading(false);
-  };
-
-  const handleStop = async () => {
-    setActionLoading(true);
-    const success = await stopOpenClaw();
-    if (success) {
-      await checkStatus();
-    }
-    setActionLoading(false);
   };
 
   const renderContent = () => {
@@ -126,12 +204,6 @@ function App() {
             
             <div className="status-card">
               <div className="status-item">
-                <span className="label">安装状态</span>
-                <span className={`value ${status.installed ? 'success' : 'warning'}`}>
-                  {loading ? '检测中...' : status.installed ? '已安装' : '未安装'}
-                </span>
-              </div>
-              <div className="status-item">
                 <span className="label">运行状态</span>
                 <span className={`value ${status.running ? 'success' : 'error'}`}>
                   {loading ? '检测中...' : status.running ? '运行中' : '未运行'}
@@ -139,37 +211,25 @@ function App() {
               </div>
               <div className="status-item">
                 <span className="label">版本</span>
-                <span className="value">{status.version}</span>
+                <span className="value">{status.running ? status.version : '-'}</span>
+              </div>
+              <div className="status-item">
+                <span className="label">🛡️ 守护</span>
+                <span className={`value ${guard.enabled ? 'success' : 'warning'}`}>
+                  {guard.enabled ? `已开启 (${guard.autoRestartCount}次)` : '已关闭'}
+                </span>
               </div>
             </div>
 
             <div className="quick-actions">
-              {!status.installed ? (
-                <button className="btn-primary" onClick={() => setActiveTab('install')}>
-                  一键安装
-                </button>
-              ) : !status.running ? (
-                <button 
-                  className="btn-primary" 
-                  onClick={handleStart}
-                  disabled={actionLoading}
-                >
-                  {actionLoading ? '启动中...' : '启动服务'}
-                </button>
-              ) : (
-                <button 
-                  className="btn-secondary"
-                  onClick={handleStop}
-                  disabled={actionLoading}
-                >
-                  {actionLoading ? '停止中...' : '停止服务'}
-                </button>
-              )}
-              <button className="btn-secondary" onClick={() => setActiveTab('status')}>
-                查看状态
+              <button 
+                className={guard.enabled ? "btn-warning" : "btn-primary"} 
+                onClick={toggleGuard}
+              >
+                {guard.enabled ? '关闭守护' : '开启守护'}
               </button>
               <button className="btn-secondary" onClick={checkStatus} disabled={loading}>
-                {loading ? '刷新中...' : '刷新状态'}
+                {loading ? '刷新' : '刷新'}
               </button>
             </div>
           </div>
@@ -241,6 +301,20 @@ function App() {
                 <div className="card-icon">💬</div>
                 <h3>安装状态</h3>
                 <p>{status.installed ? '已安装' : '未安装'}</p>
+              </div>
+
+              <div className="status-card-large">
+                <div className="card-icon">🛡️</div>
+                <h3>守护模式</h3>
+                <p className={guard.enabled ? 'text-success' : 'text-error'}>
+                  {guard.enabled ? '已开启' : '已关闭'}
+                </p>
+              </div>
+
+              <div className="status-card-large">
+                <div className="card-icon">🔄</div>
+                <h3>自动重启</h3>
+                <p>{guard.autoRestartCount} 次</p>
               </div>
             </div>
 

@@ -1,14 +1,379 @@
-use tauri::Manager;
+use serde::{Deserialize, Serialize};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tauri::{
+    image::Image,
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, State, WindowEvent,
+};
+use tokio::sync::Mutex;
+use tokio::time::Duration;
+
+// 日志文件路径
+fn get_log_path() -> PathBuf {
+    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".to_string());
+    let mut path = PathBuf::from(home);
+    path.push("Desktop");
+    path.push("AClaw");
+    path.push("logs");
+    path.push("aclaw.log");
+    path
+}
+
+// 写入日志
+fn write_log(msg: &str) {
+    let log_path = get_log_path();
+    if let Some(parent) = log_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+        let _ = writeln!(file, "[{}] {}", timestamp, msg);
+    }
+}
+
+// 守护进程配置
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GuardConfig {
+    pub enabled: bool,
+    pub check_interval_secs: u64,
+    pub gateway_url: String,
+}
+
+impl Default for GuardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            check_interval_secs: 10,
+            gateway_url: "http://127.0.0.1:18789".to_string(),
+        }
+    }
+}
+
+// 守护进程状态
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GuardStatus {
+    pub enabled: bool,
+    pub is_running: bool,
+    pub last_check: Option<String>,
+}
+
+// 守护进程状态管理
+pub struct GuardState {
+    config: Mutex<GuardConfig>,
+    is_running: AtomicBool,
+    app_handle: Mutex<Option<AppHandle>>,
+}
+
+impl GuardState {
+    pub fn new() -> Self {
+        Self {
+            config: Mutex::new(GuardConfig::default()),
+            is_running: AtomicBool::new(false),
+            app_handle: Mutex::new(None),
+        }
+    }
+}
+
+fn get_config_dir() -> PathBuf {
+    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".to_string());
+    let mut path = PathBuf::from(home);
+    path.push("Desktop");
+    path.push("AClaw");
+    path.push("config");
+    path
+}
+
+fn get_guard_config_path() -> PathBuf {
+    let mut path = get_config_dir();
+    path.push("guard.json");
+    path
+}
+
+fn load_guard_config() -> GuardConfig {
+    let config_path = get_guard_config_path();
+    if config_path.exists() {
+        if let Ok(content) = fs::read_to_string(&config_path) {
+            if let Ok(config) = serde_json::from_str(&content) {
+                return config;
+            }
+        }
+    }
+    GuardConfig::default()
+}
+
+fn save_guard_config(config: &GuardConfig) -> Result<(), String> {
+    let config_dir = get_config_dir();
+    if !config_dir.exists() {
+        fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
+    }
+    let config_path = get_guard_config_path();
+    let content = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
+    fs::write(&config_path, content).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+async fn check_gateway_running(url: &str) -> bool {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap_or_default();
+    
+    match client.get(format!("{}/health", url)).send().await {
+        Ok(response) => response.status().is_success(),
+        Err(_) => false,
+    }
+}
+
+async fn start_gateway() -> Result<(), String> {
+    write_log("执行命令(静默): openclaw gateway --port 18789");
+    
+    let output = tokio::process::Command::new("powershell")
+        .args(["-Command", "Start-Process", "D:\\vueProject\\nodejs\\node_global\\openclaw.cmd", "-ArgumentList", "gateway,--port,18789", "-WindowStyle", "Hidden"])
+        .output()
+        .await
+        .map_err(|e| {
+            let msg = format!("启动 Gateway 失败: {}", e);
+            write_log(&msg);
+            msg
+        })?;
+    
+    if output.status.success() {
+        write_log("Gateway 启动成功(静默)");
+        Ok(())
+    } else {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let msg = format!("启动失败: stdout={}, stderr={}", stdout, stderr);
+        write_log(&msg);
+        Err(msg)
+    }
+}
+
+async fn guard_monitor_task(state: Arc<GuardState>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        
+        let config = state.config.lock().await.clone();
+        if !config.enabled {
+            continue;
+        }
+        
+        let is_running = check_gateway_running(&config.gateway_url).await;
+        state.is_running.store(is_running, Ordering::SeqCst);
+        
+        if !is_running {
+            write_log("Gateway 未运行，正在尝试启动...");
+            if let Err(e) = start_gateway().await {
+                log::error!("启动 Gateway 失败: {}", e);
+            } else {
+                log::info!("Gateway 已启动");
+            }
+        }
+        
+        if let Some(app_handle) = state.app_handle.lock().await.as_ref() {
+            let _ = app_handle.emit("guard-status-changed", GuardStatus {
+                enabled: config.enabled,
+                is_running: check_gateway_running(&config.gateway_url).await,
+                last_check: Some(format!("{}", std::time::SystemTime::now()
+                    .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs())),
+            });
+        }
+    }
+}
+
+#[tauri::command]
+async fn get_guard_config(state: State<'_, Arc<GuardState>>) -> Result<GuardConfig, String> {
+    let config = state.config.lock().await;
+    Ok(config.clone())
+}
+
+#[tauri::command]
+async fn set_guard_config(
+    state: State<'_, Arc<GuardState>>,
+    config: GuardConfig,
+) -> Result<(), String> {
+    let mut current_config = state.config.lock().await;
+    *current_config = config.clone();
+    save_guard_config(&config)?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_guard_status(state: State<'_, Arc<GuardState>>) -> Result<GuardStatus, String> {
+    let config = state.config.lock().await.clone();
+    let is_running = state.is_running.load(Ordering::SeqCst);
+    Ok(GuardStatus {
+        enabled: config.enabled,
+        is_running,
+        last_check: Some(format!("{}", std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs())),
+    })
+}
+
+#[tauri::command]
+async fn check_gateway_status(state: State<'_, Arc<GuardState>>) -> Result<bool, String> {
+    let config = state.config.lock().await.clone();
+    let is_running = check_gateway_running(&config.gateway_url).await;
+    state.is_running.store(is_running, Ordering::SeqCst);
+    Ok(is_running)
+}
+
+#[tauri::command]
+async fn start_gateway_command() -> Result<(), String> {
+    start_gateway().await
+}
+
+#[tauri::command]
+async fn set_guard_enabled(
+    state: State<'_, Arc<GuardState>>,
+    enabled: bool,
+) -> Result<(), String> {
+    let mut config = state.config.lock().await;
+    config.enabled = enabled;
+    save_guard_config(&config)?;
+    Ok(())
+}
+
+// 创建托盘菜单
+fn create_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let show_i = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+    let guard_i = MenuItem::with_id(app, "guard", "开启/关闭守护", true, None::<&str>)?;
+    let quit_i = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+    
+    Menu::with_items(app, &[&show_i, &guard_i, &quit_i])
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    write_log("AClaw 启动中...");
+    log::info!("AClaw 守护进程启动中...");
+    
+    let guard_state = Arc::new(GuardState::new());
+    let guard_state_clone = guard_state.clone();
+    
+    let loaded_config = load_guard_config();
+    {
+        let mut config = guard_state.config.blocking_lock();
+        *config = loaded_config;
+    }
+    
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
-        .setup(|app| {
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            write_log("检测到多开尝试，显示已有窗口");
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // 当尝试启动第二个实例时，显示并聚焦现有窗口
+            write_log("检测到多开尝试，显示已有窗口");
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .manage(guard_state)
+        .setup(move |app| {
             let window = app.get_webview_window("main").unwrap();
             window.set_title("AClaw 龙虾管家").unwrap();
+            
+            // 创建托盘菜单
+            let menu = create_tray_menu(app.handle())?;
+            
+            // 创建托盘图标 (使用内置图标)
+            let icon = Image::from_bytes(include_bytes!("../icons/icon.png"))
+                .unwrap_or_else(|_| Image::new(&[0u8; 4], 1, 1));
+            
+            let _tray = TrayIconBuilder::new()
+                .icon(icon)
+                .menu(&menu)
+                .tooltip("AClaw 龙虾管家")
+                .on_menu_event(|app, event| {
+                    match event.id.as_ref() {
+                        "show" => {
+                            if let Some(window) = app.get_webview_window("main") {
+                                let _ = window.show();
+                                let _ = window.set_focus();
+                            }
+                        }
+                        "guard" => {
+                            // 切换守护状态
+                            let _ = app.emit("toggle-guard", ());
+                        }
+                        "quit" => {
+                            write_log("用户点击退出，程序关闭");
+                            app.exit(0);
+                        }
+                        _ => {}
+                    }
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                })
+                .build(app)?;
+            
+            // 处理窗口关闭事件 - 最小化到托盘而不是退出
+            let window_clone = window.clone();
+            window.on_window_event(move |event| {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window_clone.hide();
+                    write_log("窗口关闭，已最小化到托盘");
+                }
+            });
+            
+            // 保存 AppHandle
+            let app_handle = app.handle().clone();
+            let state_clone = guard_state_clone.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut handle = state_clone.app_handle.lock().await;
+                *handle = Some(app_handle);
+            });
+            
+            // 启动守护监控任务
+            let state_for_task = guard_state_clone.clone();
+            tauri::async_runtime::spawn(async move {
+                guard_monitor_task(state_for_task).await;
+            });
+            
+            log::info!("守护进程初始化完成");
+            write_log("守护进程初始化完成，窗口已创建，托盘已创建");
             Ok(())
         })
+        .invoke_handler(tauri::generate_handler![
+            get_guard_config,
+            set_guard_config,
+            get_guard_status,
+            check_gateway_status,
+            start_gateway_command,
+            set_guard_enabled,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

@@ -29,29 +29,7 @@
   },
   "plugins": {
     "shell": {
-      "open": true,
-      "scope": [
-        {
-          "name": "openclaw-version",
-          "cmd": "openclaw",
-          "args": ["--version"]
-        },
-        {
-          "name": "openclaw-status",
-          "cmd": "powershell",
-          "args": ["-Command", "netstat -ano | findstr '18789'"]
-        },
-        {
-          "name": "openclaw-start",
-          "cmd": "openclaw",
-          "args": ["gateway", "start"]
-        },
-        {
-          "name": "openclaw-stop",
-          "cmd": "openclaw",
-          "args": ["gateway", "stop"]
-        }
-      ]
+      "open": true
     }
   }
 }

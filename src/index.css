@@ -101,8 +101,9 @@ body {
 /* Main Content */
 .main-content {
   flex: 1;
-  padding: 32px;
+  padding: 24px;
   overflow-y: auto;
+  height: 100vh;
 }
 
 /* Home */
@@ -132,8 +133,8 @@ body {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 12px;
-  padding: 20px;
-  margin-bottom: 24px;
+  padding: 16px;
+  margin-bottom: 16px;
 }
 
 .status-item {
@@ -173,15 +174,20 @@ body {
   justify-content: center;
 }
 
+.quick-actions button {
+  min-width: 100px;
+}
+
 /* Buttons */
-.btn-primary, .btn-secondary {
-  padding: 12px 24px;
+.btn-primary, .btn-secondary, .btn-warning {
+  padding: 10px 24px;
   border-radius: 8px;
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.2s;
   border: none;
+  min-width: 100px;
 }
 
 .btn-primary {
@@ -201,6 +207,28 @@ body {
 
 .btn-secondary:hover {
   background: var(--bg);
+}
+
+.btn-warning {
+  padding: 12px 24px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s;
+  border: none;
+  background: var(--warning);
+  color: white;
+}
+
+.btn-warning:hover {
+  background: #d97706;
+}
+
+/* Guard Card */
+.guard-card {
+  margin-top: 16px;
+  border: 2px solid var(--accent-light);
 }
 
 /* Install */
