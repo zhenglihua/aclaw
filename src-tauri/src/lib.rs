@@ -520,20 +520,19 @@ async fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
         .await;
     
     if enabled {
-        // 方法1: 尝试用当前用户创建任务计划，触发器为 ONLOGON（用户登录时）
-        let ps_script = format!(
-            r#"Register-ScheduledTask -TaskName "AClaw_AutoStart" -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Action (New-ScheduledTaskAction -Execute "{}") -Description "AClaw开机自启动" -RunLevel Highest"#,
+        // 静默尝试创建任务计划（不需要管理员权限的用户级任务）
+        let runas_script = format!(
+            r#"schtasks /Create /TN "AClaw_AutoStart" /SC ONLOGON /TR "\"{}\"" /F"#,
             exe_path_str
         );
         
-        let result = tokio::process::Command::new("powershell")
-            .args(["-ExecutionPolicy", "Bypass", "-Command", &ps_script])
+        let result = tokio::process::Command::new("cmd")
+            .args(["/C", &runas_script])
             .output()
-            .await
-            .map_err(|e| format!("执行失败: {}", e))?;
+            .await;
         
         // 等待一下
-        tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
         
         // 验证
         let check = tokio::process::Command::new("schtasks")
@@ -542,7 +541,7 @@ async fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
             .await;
         
         let success = check.map(|c| c.status.success()).unwrap_or(false);
-        write_log(&format!("开机自启动: {}", if success { "已开启" } else { "开启失败" }));
+        write_log(&format!("开机自启动: {}", if success { "已开启" } else { "开启失败（需要管理员权限）" }));
         
         Ok(success)
     } else {

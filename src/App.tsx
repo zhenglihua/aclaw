@@ -153,12 +153,22 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [guard, setGuard] = useState<GuardStatus>(loadGuardConfig);
   const [autoStart, setAutoStart] = useState(false);
+  const [showCommandPanel, setShowCommandPanel] = useState(false);
   const guardTimerRef = useRef<number | null>(null);
 
   // Check status on mount
   useEffect(() => {
     checkStatus();
     checkAutoStart();
+    
+    // Setup keyboard shortcut Ctrl+Shift+L to show command panel
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.shiftKey && e.key === 'L') {
+        e.preventDefault();
+        setShowCommandPanel(prev => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
     
     // Setup listener for backend guard events
     setupGuardListener((backendStatus) => {
@@ -240,6 +250,16 @@ function App() {
       setGuard(newGuard);
       saveGuardConfig(newGuard);
     }
+  };
+
+  // 切换 Gateway 启动/停止
+  const toggleGateway = async () => {
+    if (status.running) {
+      await invoke('stop_gateway_command');
+    } else {
+      await invoke('start_gateway_command');
+    }
+    await checkStatus();
   };
 
   // 启动 Gateway
@@ -587,6 +607,38 @@ function App() {
       <main className="main-content">
         {renderContent()}
       </main>
+      
+      {/* 快捷命令面板 */}
+      {showCommandPanel && (
+        <div className="command-panel-overlay" onClick={() => setShowCommandPanel(false)}>
+          <div className="command-panel" onClick={e => e.stopPropagation()}>
+            <div className="command-panel-header">
+              <h3>⚡ 快捷命令</h3>
+              <button className="close-btn" onClick={() => setShowCommandPanel(false)}>×</button>
+            </div>
+            <div className="command-list">
+              <button className="command-item" onClick={() => { toggleGuard(); setShowCommandPanel(false); }}>
+                <span className="cmd-icon">🛡️</span>
+                <span className="cmd-text">切换守护状态</span>
+                <span className="cmd-key">G</span>
+              </button>
+              <button className="command-item" onClick={() => { toggleAutoStart(); setShowCommandPanel(false); }}>
+                <span className="cmd-icon">🚀</span>
+                <span className="cmd-text">切换开机自启</span>
+                <span className="cmd-key">A</span>
+              </button>
+              <button className="command-item" onClick={() => { toggleGateway(); setShowCommandPanel(false); }}>
+                <span className="cmd-icon">▶️</span>
+                <span className="cmd-text">启动/停止 Gateway</span>
+                <span className="cmd-key">S</span>
+              </button>
+            </div>
+            <div className="command-panel-footer">
+              按 Ctrl+Shift+L 关闭
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
