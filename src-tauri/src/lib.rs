@@ -183,25 +183,37 @@ async fn start_gateway(state: Arc<GuardState>) -> Result<(), String> {
         "openclaw gateway --port 18789".to_string()
     };
     
+
     if use_local {
-        // 直接运行，不使用 start 命令
-        write_log(&format!("启动命令: {} {}", node_path, openclaw_path));
-        
-        let output = tokio::process::Command::new(&node_path)
-            .arg(&openclaw_path)
-            .args(["gateway", "--port", "18789"])
-            .spawn();
-        
-        match output {
-            Ok(child) => {
-                write_log(&format!("Gateway 进程已启动, PID: {:?}", child.id()));
-                Ok(())
-            }
-            Err(e) => {
-                let msg = format!("启动失败: {}", e);
+        // 使用 PowerShell Start-Process -WindowStyle Hidden 静默启动
+        let node_exe = local_node.to_string_lossy();
+        let openclaw_mjs = local_openclaw.to_string_lossy();
+
+        let ps_cmd = format!(
+            "Start-Process -FilePath '{}' -ArgumentList '{}','gateway','--port','18789' -WindowStyle Hidden -PassThru",
+            node_exe, openclaw_mjs
+        );
+
+        write_log(&format!("启动命令(隐藏): {}", ps_cmd));
+
+        let output = tokio::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
+            .output()
+            .await
+            .map_err(|e| {
+                let msg = format!("启动 Gateway 失败: {}", e);
                 write_log(&msg);
-                Err(msg)
-            }
+                msg
+            })?;
+
+        if output.status.success() {
+            write_log("Gateway 进程已启动(隐藏)");
+            Ok(())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let msg = format!("启动失败: {}", stderr);
+            write_log(&msg);
+            Err(msg)
         }
     } else {
         let output = tokio::process::Command::new("powershell")
@@ -374,23 +386,25 @@ async fn get_openclaw_version() -> Result<String, String> {
     let app_dir = get_app_dir();
     let local_node = app_dir.join("node").join("node.exe");
     let local_openclaw = app_dir.join("openclaw").join("node_modules").join("openclaw").join("openclaw.mjs");
-    
+
     // 检查本地是否存在便携版
     let use_local = local_node.exists() && local_openclaw.exists();
-    
+
+    // 使用 PowerShell -WindowStyle Hidden 隐藏控制台窗口
     let output = if use_local {
-        tokio::process::Command::new(&local_node)
-            .arg(&local_openclaw)
-            .arg("--version")
+        let node_path = local_node.to_string_lossy();
+        let openclaw_path = local_openclaw.to_string_lossy();
+        tokio::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &format!("& '{}' '{}' --version", node_path, openclaw_path)])
             .output()
             .await
     } else {
-        tokio::process::Command::new("openclaw")
-            .arg("--version")
+        tokio::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", "openclaw --version"])
             .output()
             .await
     };
-    
+
     match output {
         Ok(result) => {
             if result.status.success() {

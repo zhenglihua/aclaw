@@ -42,7 +42,7 @@ async function checkGatewayRunning(): Promise<boolean> {
   }
 }
 
-// Check OpenClaw status
+// Check OpenClaw status (包含版本号，用于初始加载)
 async function checkOpenClawStatus(): Promise<OpenClawStatus> {
   const status: OpenClawStatus = {
     installed: false,
@@ -52,14 +52,14 @@ async function checkOpenClawStatus(): Promise<OpenClawStatus> {
   };
 
   try {
-    // 获取真实版本号
+    // 获取真实版本号（仅在初始时获取）
     try {
       const version = await invoke<string>('get_openclaw_version');
       status.version = version;
     } catch (e) {
       console.error('Failed to get version:', e);
     }
-    
+
     const isRunning = await checkGatewayRunning();
     if (isRunning) {
       status.running = true;
@@ -70,6 +70,30 @@ async function checkOpenClawStatus(): Promise<OpenClawStatus> {
   }
 
   return status;
+}
+
+// 仅检查 Gateway 运行状态（不获取版本号，用于定期检查，避免启动进程）
+async function checkGatewayStatusOnly(): Promise<boolean> {
+  try {
+    const result = await invoke<boolean>('check_gateway_status');
+    return result;
+  } catch (e) {
+    console.error('Failed to check gateway status:', e);
+    // Fallback to WebSocket check
+    try {
+      const ws = new WebSocket('ws://localhost:18789');
+      return new Promise((resolve) => {
+        ws.onopen = () => {
+          ws.close();
+          resolve(true);
+        };
+        ws.onerror = () => resolve(false);
+        setTimeout(() => resolve(false), 2000);
+      });
+    } catch {
+      return false;
+    }
+  }
 }
 
 // Load guard config from localStorage
@@ -198,9 +222,14 @@ function App() {
     if (guard.enabled) {
       // Start guard monitoring - backend handles the actual monitoring
       // Frontend just needs to sync status periodically
+      // 使用 checkGatewayStatusOnly() 只检查状态，不获取版本号（避免启动进程）
       guardTimerRef.current = window.setInterval(async () => {
-        const newStatus = await checkOpenClawStatus();
-        setStatus(newStatus);
+        const isRunning = await checkGatewayStatusOnly();
+        setStatus(prev => ({
+          ...prev,
+          running: isRunning,
+          installed: isRunning,
+        }));
         setGuard(prev => ({
           ...prev,
           lastCheck: new Date().toLocaleString(),
@@ -335,13 +364,9 @@ function App() {
                 </span>
               </div>
               <div className="status-item">
-                <span className="label">版本</span>
-                <span className="value">{status.running ? status.version : '-'}</span>
-              </div>
-              <div className="status-item">
                 <span className="label">🛡️ 守护</span>
                 <span className={`value ${guard.enabled ? 'success' : 'warning'}`}>
-                  {guard.enabled ? `已开启 (${guard.autoRestartCount}次)` : '已关闭'}
+                  {guard.enabled ? '已开启' : '已关闭'}
                 </span>
               </div>
               <div className="status-item">
