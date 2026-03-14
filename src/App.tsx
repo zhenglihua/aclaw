@@ -103,6 +103,27 @@ async function setGuardEnabled(enabled: boolean): Promise<boolean> {
   }
 }
 
+// Get autostart status
+async function getAutoStartEnabled(): Promise<boolean> {
+  try {
+    return await invoke<boolean>('get_autostart_enabled');
+  } catch (e) {
+    console.error('Failed to get autostart status:', e);
+    return false;
+  }
+}
+
+// Set autostart enabled/disabled
+async function setAutoStartEnabled(enabled: boolean): Promise<boolean> {
+  try {
+    await invoke('set_autostart_enabled', { enabled });
+    return true;
+  } catch (e) {
+    console.error('Failed to set autostart:', e);
+    return false;
+  }
+}
+
 // Listen for guard status changes from backend
 async function setupGuardListener(onStatusChange: (status: { is_running: boolean; last_check?: string }) => void) {
   try {
@@ -124,11 +145,13 @@ function App() {
   });
   const [loading, setLoading] = useState(false);
   const [guard, setGuard] = useState<GuardStatus>(loadGuardConfig);
+  const [autoStart, setAutoStart] = useState(false);
   const guardTimerRef = useRef<number | null>(null);
 
   // Check status on mount
   useEffect(() => {
     checkStatus();
+    checkAutoStart();
     
     // Setup listener for backend guard events
     setupGuardListener((backendStatus) => {
@@ -176,6 +199,25 @@ function App() {
       console.error('Failed to check status:', e);
     }
     setLoading(false);
+  };
+
+  // Check autostart status
+  const checkAutoStart = async () => {
+    try {
+      const enabled = await getAutoStartEnabled();
+      setAutoStart(enabled);
+    } catch (e) {
+      console.error('Failed to check autostart:', e);
+    }
+  };
+
+  // Toggle autostart
+  const toggleAutoStart = async () => {
+    const newEnabled = !autoStart;
+    const success = await setAutoStartEnabled(newEnabled);
+    if (success) {
+      setAutoStart(newEnabled);
+    }
   };
 
   const toggleGuard = async () => {
@@ -245,6 +287,15 @@ function App() {
                   {guard.enabled ? `已开启 (${guard.autoRestartCount}次)` : '已关闭'}
                 </span>
               </div>
+              <div className="status-item">
+                <span className="label">🚀 开机自启</span>
+                <button 
+                  className={`toggle-btn ${autoStart ? 'on' : 'off'}`}
+                  onClick={toggleAutoStart}
+                >
+                  {autoStart ? '已开启' : '已关闭'}
+                </button>
+              </div>
             </div>
 
             <div className="quick-actions">
@@ -282,35 +333,28 @@ function App() {
         return (
           <div className="install">
             <h2>⚡ 一键安装</h2>
-            <p>自动检测环境，帮你完成 OpenClaw 的安装配置</p>
+            <p>点击按钮自动完成安装（需要 Node.js 安装包已下载）</p>
             
-            <div className="install-steps">
-              <div className="step">
-                <div className="step-num">1</div>
-                <div className="step-content">
-                  <h3>检测环境</h3>
-                  <p>检查 Node.js 版本和依赖</p>
-                </div>
-              </div>
-              <div className="step">
-                <div className="step-num">2</div>
-                <div className="step-content">
-                  <h3>安装 OpenClaw</h3>
-                  <p>通过 npm 全局安装</p>
-                </div>
-              </div>
-              <div className="step">
-                <div className="step-num">3</div>
-                <div className="step-content">
-                  <h3>配置服务</h3>
-                  <p>设置默认参数和通道</p>
-                </div>
-              </div>
-            </div>
-
-            <button className="btn-primary install-btn">
-              开始安装
+            <button 
+              className="btn-primary install-btn"
+              onClick={async () => {
+                try {
+                  await invoke('install_nodejs_local');
+                  await invoke('install_openclaw');
+                  await invoke('start_gateway_command');
+                  alert('安装完成！');
+                  checkStatus();
+                } catch (e) {
+                  alert('安装失败: ' + e);
+                }
+              }}
+            >
+              🚀 一键安装
             </button>
+            
+            <p style={{marginTop: 20, fontSize: 12, color: '#666'}}>
+              安装包位置: 桌面/AClaw/offline/
+            </p>
           </div>
         );
 

@@ -316,6 +316,134 @@ async fn set_guard_enabled(
     Ok(())
 }
 
+// 本地安装 Node.js
+#[tauri::command]
+async fn install_nodejs_local() -> Result<String, String> {
+    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".to_string());
+    let offline_dir = format!("{}/Desktop/AClaw/offline", home);
+    
+    let msi_path = std::fs::read_dir(&offline_dir)
+        .ok()
+        .and_then(|entries| {
+            entries.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .find(|p| p.extension().map(|e| e.to_str() == Some("msi")).unwrap_or(false))
+        });
+    
+    match msi_path {
+        Some(path) => {
+            let path_str = path.to_string_lossy().to_string();
+            write_log(&format!("安装: {}", path_str));
+            let result = tokio::process::Command::new("msiexec")
+                .args(["/i", &path_str, "/quiet", "/norestart"])
+                .output()
+                .await
+                .map_err(|e| format!("失败: {}", e))?;
+            if result.status.success() {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                Ok("Node.js 安装成功".to_string())
+            } else {
+                Err("安装失败".to_string())
+            }
+        }
+        None => Err("未找到安装包".to_string())
+    }
+}
+
+// 安装 OpenClaw
+#[tauri::command]
+async fn install_openclaw() -> Result<(), String> {
+    let result = tokio::process::Command::new("npm")
+        .args(["install", "-g", "openclaw"])
+        .output()
+        .await
+        .map_err(|e| format!("失败: {}", e))?;
+    if result.status.success() {
+        Ok(())
+    } else {
+        Err("npm install 失败".to_string())
+    }
+}
+
+// 开机自启动命令 - 使用 PowerShell 调用管理员权限
+#[tauri::command]
+async fn get_autostart_enabled() -> Result<bool, String> {
+    // 先检查任务计划
+    let task_output = tokio::process::Command::new("schtasks")
+        .args(["/Query", "/TN", "AClaw_AutoStart"])
+        .output()
+        .await;
+    
+    if let Ok(output) = task_output {
+        if output.status.success() {
+            return Ok(true);
+        }
+    }
+    
+    // 检查注册表
+    let reg_output = tokio::process::Command::new("reg")
+        .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "AClaw"])
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    
+    Ok(reg_output.status.success())
+}
+
+#[tauri::command]
+async fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
+    let exe_path = std::env::current_exe()
+        .map_err(|e| format!("获取程序路径失败: {}", e))?;
+    
+    let exe_path_str = exe_path.to_string_lossy().to_string();
+    
+    // 先清理旧的设置
+    let _ = tokio::process::Command::new("schtasks")
+        .args(["/Delete", "/TN", "AClaw_AutoStart", "/F"])
+        .output()
+        .await;
+    
+    if enabled {
+        // 方法1: 尝试用当前用户创建任务计划，触发器为 ONLOGON（用户登录时）
+        let ps_script = format!(
+            r#"Register-ScheduledTask -TaskName "AClaw_AutoStart" -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Action (New-ScheduledTaskAction -Execute "{}") -Description "AClaw开机自启动" -RunLevel Highest"#,
+            exe_path_str
+        );
+        
+        let result = tokio::process::Command::new("powershell")
+            .args(["-ExecutionPolicy", "Bypass", "-Command", &ps_script])
+            .output()
+            .await
+            .map_err(|e| format!("执行失败: {}", e))?;
+        
+        // 等待一下
+        tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+        
+        // 验证
+        let check = tokio::process::Command::new("schtasks")
+            .args(["/Query", "/TN", "AClaw_AutoStart"])
+            .output()
+            .await;
+        
+        let success = check.map(|c| c.status.success()).unwrap_or(false);
+        write_log(&format!("开机自启动: {}", if success { "已开启" } else { "开启失败" }));
+        
+        Ok(success)
+    } else {
+        // 关闭开机自启动
+        let ps_script = r#"Unregister-ScheduledTask -TaskName "AClaw_AutoStart" -Confirm:$false"#;
+        
+        let _ = tokio::process::Command::new("powershell")
+            .args(["-ExecutionPolicy", "Bypass", "-Command", ps_script])
+            .output()
+            .await;
+        
+        write_log("开机自启动: 已关闭");
+        
+        Ok(true)
+    }
+}
+
 // 创建托盘菜单
 fn create_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let show_i = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
@@ -469,6 +597,10 @@ pub fn run() {
             start_gateway_command,
             stop_gateway_command,
             set_guard_enabled,
+            install_nodejs_local,
+            install_openclaw,
+            get_autostart_enabled,
+            set_autostart_enabled,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
