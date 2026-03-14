@@ -72,6 +72,8 @@ pub struct GuardState {
     is_running: AtomicBool,
     app_handle: Mutex<Option<AppHandle>>,
     guard_bypass: Mutex<bool>, // 守护绕过标记，true 时跳过守护检测
+    last_start_time: Mutex<u64>, // 上次启动时间戳（秒）
+    consecutive_failures: Mutex<u32>, // 连续启动失败次数
 }
 
 impl GuardState {
@@ -81,6 +83,8 @@ impl GuardState {
             is_running: AtomicBool::new(false),
             app_handle: Mutex::new(None),
             guard_bypass: Mutex::new(false),
+            last_start_time: Mutex::new(0),
+            consecutive_failures: Mutex::new(0),
         }
     }
 }
@@ -301,33 +305,83 @@ async fn stop_gateway(state: Arc<GuardState>) -> Result<(), String> {
 }
 
 async fn guard_monitor_task(state: Arc<GuardState>) {
+    // 基础等待时间（秒）- 启动后等待时间
+    const INITIAL_WAIT_SECS: u64 = 30;
+    // 最大等待时间（秒）- 渐进式增加到这个上限
+    const MAX_WAIT_SECS: u64 = 120;
+    // 检查间隔（秒）
+    const CHECK_INTERVAL_SECS: u64 = 10;
+
     loop {
-        tokio::time::sleep(Duration::from_secs(10)).await;
-        
+        tokio::time::sleep(Duration::from_secs(CHECK_INTERVAL_SECS)).await;
+
         let config = state.config.lock().await.clone();
         if !config.enabled {
             continue;
         }
-        
+
         // 检查守护是否处于 bypass 模式
         let bypass = *state.guard_bypass.lock().await;
         if bypass {
             // bypass 模式下跳过守护检测
             continue;
         }
-        
+
+        // 获取当前时间和上次启动时间
+        let current_time = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        let last_start_time = *state.last_start_time.lock().await;
+        let consecutive_failures = *state.consecutive_failures.lock().await;
+
+        // 计算等待时间：基础等待 + 渐进增加（连续失败越多，等待越久）
+        let wait_time = std::cmp::min(
+            INITIAL_WAIT_SECS + (consecutive_failures as u64) * 30,
+            MAX_WAIT_SECS
+        );
+
+        // 如果刚启动不超过 wait_time 秒，跳过这次检查（让 Gateway 有时间启动）
+        if current_time - last_start_time < wait_time {
+            write_log(&format!("启动冷却中 (等待{}秒)...", wait_time - (current_time - last_start_time)));
+            continue;
+        }
+
         let is_running = check_gateway_running(&config.gateway_url).await;
         state.is_running.store(is_running, Ordering::SeqCst);
-        
+
         if !is_running {
             write_log("Gateway 未运行，正在尝试启动...");
+
+            // 记录启动尝试时间
+            {
+                let mut last_start = state.last_start_time.lock().await;
+                *last_start = current_time;
+            }
+
             if let Err(e) = start_gateway(state.clone()).await {
                 log::error!("启动 Gateway 失败: {}", e);
+                // 增加连续失败计数
+                let mut failures = state.consecutive_failures.lock().await;
+                *failures += 1;
+                write_log(&format!("启动失败，连续失败次数: {}", *failures));
             } else {
                 log::info!("Gateway 已启动");
+                // 重置连续失败计数
+                let mut failures = state.consecutive_failures.lock().await;
+                *failures = 0;
+                write_log("连续失败计数已重置");
+            }
+        } else {
+            // Gateway 运行正常，重置连续失败计数
+            let mut failures = state.consecutive_failures.lock().await;
+            if *failures > 0 {
+                *failures = 0;
+                write_log("Gateway 恢复正常，连续失败计数已重置");
             }
         }
-        
+
         if let Some(app_handle) = state.app_handle.lock().await.as_ref() {
             let _ = app_handle.emit("guard-status-changed", GuardStatus {
                 enabled: config.enabled,
@@ -420,6 +474,21 @@ async fn get_openclaw_version() -> Result<String, String> {
 
 #[tauri::command]
 async fn start_gateway_command(state: State<'_, Arc<GuardState>>) -> Result<(), String> {
+    // 手动启动时，更新启动时间并重置失败计数
+    let current_time = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+
+    {
+        let mut last_start = state.last_start_time.lock().await;
+        *last_start = current_time;
+    }
+    {
+        let mut failures = state.consecutive_failures.lock().await;
+        *failures = 0;
+    }
+
     start_gateway(state.inner().clone()).await
 }
 

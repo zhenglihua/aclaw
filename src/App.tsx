@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
-type Tab = 'home' | 'install' | 'status' | 'config' | 'troubleshoot' | 'upgrade';
+type Tab = 'home' | 'status' | 'config';
 
 interface OpenClawStatus {
   installed: boolean;
@@ -411,93 +411,11 @@ function App() {
           </div>
         );
 
-      case 'install':
-        return (
-          <div className="install">
-            <h2>⚡ 一键安装</h2>
-            <p>点击按钮自动完成安装（需要 Node.js 安装包已下载）</p>
-            
-            <button 
-              className="btn-primary install-btn"
-              onClick={async () => {
-                try {
-                  await invoke('install_nodejs_local');
-                  await invoke('install_openclaw');
-                  await invoke('start_gateway_command');
-                  alert('安装完成！');
-                  checkStatus();
-                } catch (e) {
-                  alert('安装失败: ' + e);
-                }
-              }}
-            >
-              🚀 一键安装
-            </button>
-            
-            <p style={{marginTop: 20, fontSize: 12, color: '#666'}}>
-              安装包位置: 桌面/AClaw/offline/
-            </p>
-          </div>
-        );
-
-      case 'status':
-        return (
-          <div className="status">
-            <h2>📊 状态监控</h2>
-            
-            <div className="status-grid">
-              <div className="status-card-large">
-                <div className="card-icon">🟢</div>
-                <h3>Gateway 状态</h3>
-                <p className={status.running ? 'text-success' : 'text-error'}>
-                  {status.running ? '运行中' : '已停止'}
-                </p>
-              </div>
-              
-              <div className="status-card-large">
-                <div className="card-icon">📡</div>
-                <h3>端口</h3>
-                <p>{status.gatewayPort}</p>
-              </div>
-              
-              <div className="status-card-large">
-                <div className="card-icon">🧩</div>
-                <h3>版本</h3>
-                <p>{status.version}</p>
-              </div>
-              
-              <div className="status-card-large">
-                <div className="card-icon">💬</div>
-                <h3>安装状态</h3>
-                <p>{status.installed ? '已安装' : '未安装'}</p>
-              </div>
-
-              <div className="status-card-large">
-                <div className="card-icon">🛡️</div>
-                <h3>守护模式</h3>
-                <p className={guard.enabled ? 'text-success' : 'text-error'}>
-                  {guard.enabled ? '已开启' : '已关闭'}
-                </p>
-              </div>
-
-              <div className="status-card-large">
-                <div className="card-icon">🔄</div>
-                <h3>自动重启</h3>
-                <p>{guard.autoRestartCount} 次</p>
-              </div>
-            </div>
-
-            <button className="btn-secondary" onClick={checkStatus} disabled={loading}>
-              {loading ? '刷新中...' : '刷新状态'}
-            </button>
-          </div>
-        );
-
       case 'config':
         return (
           <div className="config">
             <h2>⚙️ 配置管理</h2>
-            
+
             <div className="config-section">
               <h3>基础配置</h3>
               <div className="config-item">
@@ -533,75 +451,6 @@ function App() {
           </div>
         );
 
-      case 'troubleshoot':
-        return (
-          <div className="troubleshoot">
-            <h2>🔧 故障排查</h2>
-            
-            <div className="troubleshoot-tools">
-              <button className="tool-btn">
-                <span className="tool-icon">🔍</span>
-                <span>自动诊断</span>
-              </button>
-              <button className="tool-btn">
-                <span className="tool-icon">📋</span>
-                <span>查看日志</span>
-              </button>
-              <button className="tool-btn">
-                <span className="tool-icon">🔄</span>
-                <span>重启服务</span>
-              </button>
-              <button className="tool-btn">
-                <span className="tool-icon">🧹</span>
-                <span>清理缓存</span>
-              </button>
-            </div>
-
-            <div className="common-issues">
-              <h3>常见问题</h3>
-              <details>
-                <summary>无法连接 Gateway</summary>
-                <p>请检查 OpenClaw 服务是否启动，端口是否正确</p>
-              </details>
-              <details>
-                <summary>消息发送失败</summary>
-                <p>检查通道配置是否正确，API Token 是否有效</p>
-              </details>
-              <details>
-                <summary>AI 不响应</summary>
-                <p>检查 API Key 配置，确认模型余额充足</p>
-              </details>
-            </div>
-          </div>
-        );
-
-      case 'upgrade':
-        return (
-          <div className="upgrade">
-            <h2>🚀 版本升级</h2>
-            
-            <div className="upgrade-info">
-              <div className="version-row">
-                <span>当前版本</span>
-                <span className="version">{status.version}</span>
-              </div>
-              <div className="version-row">
-                <span>最新版本</span>
-                <span className="version latest">检查中...</span>
-              </div>
-            </div>
-
-            <button className="btn-primary">
-              检查更新
-            </button>
-
-            <div className="upgrade-notes">
-              <h3>更新日志</h3>
-              <p>暂无更新</p>
-            </div>
-          </div>
-        );
-
       default:
         return null;
     }
@@ -616,41 +465,23 @@ function App() {
         </div>
         
         <nav className="nav">
-          <button 
+          <button
             className={`nav-item ${activeTab === 'home' ? 'active' : ''}`}
             onClick={() => setActiveTab('home')}
           >
             🏠 首页
           </button>
-          <button 
-            className={`nav-item ${activeTab === 'install' ? 'active' : ''}`}
-            onClick={() => setActiveTab('install')}
-          >
-            ⚡ 安装
-          </button>
-          <button 
+          <button
             className={`nav-item ${activeTab === 'status' ? 'active' : ''}`}
             onClick={() => setActiveTab('status')}
           >
             📊 状态
           </button>
-          <button 
+          <button
             className={`nav-item ${activeTab === 'config' ? 'active' : ''}`}
             onClick={() => setActiveTab('config')}
           >
             ⚙️ 配置
-          </button>
-          <button 
-            className={`nav-item ${activeTab === 'troubleshoot' ? 'active' : ''}`}
-            onClick={() => setActiveTab('troubleshoot')}
-          >
-            🔧 故障
-          </button>
-          <button 
-            className={`nav-item ${activeTab === 'upgrade' ? 'active' : ''}`}
-            onClick={() => setActiveTab('upgrade')}
-          >
-            🚀 升级
           </button>
         </nav>
 
