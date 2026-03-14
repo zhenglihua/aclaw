@@ -571,6 +571,15 @@ fn create_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     Menu::with_items(app, &[&show_i, &start_i, &stop_i, &guard_i, &autostart_i, &quit_i])
 }
 
+// 发送托盘通知
+fn send_notification(app: &AppHandle, title: &str, body: &str) {
+    use tauri::Emitter;
+    let _ = app.emit("show-notification", serde_json::json!({
+        "title": title,
+        "body": body
+    }));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     write_log("AClaw 启动中...");

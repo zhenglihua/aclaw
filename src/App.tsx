@@ -170,6 +170,19 @@ function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     
+    // Listen for notifications from backend
+    listen('show-notification', (event: any) => {
+      const { title, body } = event.payload;
+      if ('Notification' in window && Notification.permission === 'granted') {
+        new Notification(title, { body });
+      }
+    });
+    
+    // Request notification permission
+    if ('Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission();
+    }
+    
     // Setup listener for backend guard events
     setupGuardListener((backendStatus) => {
       setStatus(prev => ({
@@ -267,6 +280,10 @@ function App() {
     setLoading(true);
     try {
       await invoke('start_gateway_command');
+      // 发送通知
+      if ('Notification' in window && Notification.permission === 'granted') {
+        new Notification('AClaw', { body: '🚀 Gateway 已启动' });
+      }
       // 等待几秒后刷新状态
       setTimeout(() => checkStatus(), 3000);
     } catch (e) {
@@ -280,6 +297,10 @@ function App() {
     setLoading(true);
     try {
       await invoke('stop_gateway_command');
+      // 发送通知
+      if ('Notification' in window && Notification.permission === 'granted') {
+        new Notification('AClaw', { body: '⏹️ Gateway 已停止' });
+      }
       // 等待几秒后刷新状态
       setTimeout(() => checkStatus(), 3000);
     } catch (e) {
