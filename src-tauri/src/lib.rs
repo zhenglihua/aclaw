@@ -135,7 +135,35 @@ async fn check_gateway_running(url: &str) -> bool {
     }
 }
 
+// 获取程序所在目录的辅助函数
+fn get_app_dir() -> std::path::PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
 async fn start_gateway(state: Arc<GuardState>) -> Result<(), String> {
+    let app_dir = get_app_dir();
+    let local_node = app_dir.join("node").join("node.exe");
+    let local_openclaw = app_dir.join("openclaw").join("node_modules").join("openclaw").join("openclaw.mjs");
+    
+    // 检查本地是否存在便携版
+    let use_local = local_node.exists() && local_openclaw.exists();
+    
+    let node_path = if use_local {
+        local_node.to_string_lossy().to_string()
+    } else {
+        "node".to_string() // 使用系统 Node.js
+    };
+    
+    let openclaw_path = if use_local {
+        local_openclaw.to_string_lossy().to_string()
+    } else {
+        "openclaw".to_string() // 使用系统 OpenClaw
+    };
+    
+    write_log(&format!("使用 OpenClaw 路径: {}", openclaw_path));
     write_log("执行命令(静默): openclaw gateway --port 18789");
     
     // 清除守护 bypass 模式
@@ -145,30 +173,74 @@ async fn start_gateway(state: Arc<GuardState>) -> Result<(), String> {
         write_log("守护 bypass 已清除");
     }
     
-    let output = tokio::process::Command::new("powershell")
-        .args(["-Command", "Start-Process", "D:\\vueProject\\nodejs\\node_global\\openclaw.cmd", "-ArgumentList", "gateway,--port,18789", "-WindowStyle", "Hidden"])
-        .output()
-        .await
-        .map_err(|e| {
-            let msg = format!("启动 Gateway 失败: {}", e);
-            write_log(&msg);
-            msg
-        })?;
-    
-    if output.status.success() {
-        write_log("Gateway 启动成功(静默)");
-        Ok(())
+    // 构建命令
+    let cmd = if use_local {
+        // 使用 cmd /c 来运行，避免 PowerShell 转义问题
+        let node_cmd = node_path.replace("\\", "\\\\");
+        let openclaw_cmd = openclaw_path.replace("\\", "\\\\");
+        format!("\"{}\" \"{}\" gateway --port 18789", node_cmd, openclaw_cmd)
     } else {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let msg = format!("启动失败: stdout={}, stderr={}", stdout, stderr);
-        write_log(&msg);
-        Err(msg)
+        "openclaw gateway --port 18789".to_string()
+    };
+    
+    if use_local {
+        // 直接运行，不使用 start 命令
+        write_log(&format!("启动命令: {} {}", node_path, openclaw_path));
+        
+        let output = tokio::process::Command::new(&node_path)
+            .arg(&openclaw_path)
+            .args(["gateway", "--port", "18789"])
+            .spawn();
+        
+        match output {
+            Ok(child) => {
+                write_log(&format!("Gateway 进程已启动, PID: {:?}", child.id()));
+                Ok(())
+            }
+            Err(e) => {
+                let msg = format!("启动失败: {}", e);
+                write_log(&msg);
+                Err(msg)
+            }
+        }
+    } else {
+        let output = tokio::process::Command::new("powershell")
+            .args(["-Command", "Start-Process openclaw -ArgumentList 'gateway,--port,18789' -WindowStyle Hidden"])
+            .output()
+            .await
+            .map_err(|e| {
+                let msg = format!("启动 Gateway 失败: {}", e);
+                write_log(&msg);
+                msg
+            })?;
+        
+        if output.status.success() {
+            write_log("Gateway 启动成功(静默)");
+            Ok(())
+        } else {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let msg = format!("启动失败: stdout={}, stderr={}", stdout, stderr);
+            write_log(&msg);
+            Err(msg)
+        }
     }
 }
 
 // 停止 Gateway
 async fn stop_gateway(state: Arc<GuardState>) -> Result<(), String> {
+    let app_dir = get_app_dir();
+    let local_openclaw = app_dir.join("openclaw").join("node_modules").join("openclaw").join("openclaw.mjs");
+    
+    // 检查本地是否存在便携版
+    let use_local = local_openclaw.exists();
+    
+    let openclaw_path = if use_local {
+        local_openclaw.to_string_lossy().to_string()
+    } else {
+        "openclaw".to_string()
+    };
+    
     write_log("手动停止 Gateway，设置守护 bypass");
     
     // 先设置守护 bypass = true（跳过守护检测）
@@ -179,10 +251,18 @@ async fn stop_gateway(state: Arc<GuardState>) -> Result<(), String> {
     }
     
     // 首先尝试使用 openclaw gateway stop 命令
-    let _ = tokio::process::Command::new("D:\\vueProject\\nodejs\\node_global\\openclaw.cmd")
-        .args(["gateway", "stop"])
-        .output()
-        .await;
+    if use_local {
+        let node_path = app_dir.join("node").join("node.exe").to_string_lossy().to_string();
+        let _ = tokio::process::Command::new("powershell")
+            .args(["-Command", &format!("& '{}' '{}' gateway stop", node_path, openclaw_path)])
+            .output()
+            .await;
+    } else {
+        let _ = tokio::process::Command::new("openclaw")
+            .args(["gateway", "stop"])
+            .output()
+            .await;
+    }
     
     // 等待一下
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -286,6 +366,42 @@ async fn check_gateway_status(state: State<'_, Arc<GuardState>>) -> Result<bool,
     let is_running = check_gateway_running(&config.gateway_url).await;
     state.is_running.store(is_running, Ordering::SeqCst);
     Ok(is_running)
+}
+
+// 获取 OpenClaw 版本
+#[tauri::command]
+async fn get_openclaw_version() -> Result<String, String> {
+    let app_dir = get_app_dir();
+    let local_node = app_dir.join("node").join("node.exe");
+    let local_openclaw = app_dir.join("openclaw").join("node_modules").join("openclaw").join("openclaw.mjs");
+    
+    // 检查本地是否存在便携版
+    let use_local = local_node.exists() && local_openclaw.exists();
+    
+    let output = if use_local {
+        tokio::process::Command::new(&local_node)
+            .arg(&local_openclaw)
+            .arg("--version")
+            .output()
+            .await
+    } else {
+        tokio::process::Command::new("openclaw")
+            .arg("--version")
+            .output()
+            .await
+    };
+    
+    match output {
+        Ok(result) => {
+            if result.status.success() {
+                let version = String::from_utf8_lossy(&result.stdout).trim().to_string();
+                Ok(version)
+            } else {
+                Ok("未知".to_string())
+            }
+        }
+        Err(_) => Ok("未知".to_string())
+    }
 }
 
 #[tauri::command]
@@ -450,9 +566,10 @@ fn create_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let start_i = MenuItem::with_id(app, "start", "🚀 启动 Gateway", true, None::<&str>)?;
     let stop_i = MenuItem::with_id(app, "stop", "⏹️ 停止 Gateway", true, None::<&str>)?;
     let guard_i = MenuItem::with_id(app, "guard", "🛡️ 开启/关闭守护", true, None::<&str>)?;
+    let autostart_i = MenuItem::with_id(app, "autostart", "⚡ 开机自启动", true, None::<&str>)?;
     let quit_i = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     
-    Menu::with_items(app, &[&show_i, &start_i, &stop_i, &guard_i, &quit_i])
+    Menu::with_items(app, &[&show_i, &start_i, &stop_i, &guard_i, &autostart_i, &quit_i])
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -538,6 +655,30 @@ pub fn run() {
                             // 切换守护状态
                             let _ = app.emit("toggle-guard", ());
                         }
+                        "autostart" => {
+                            // 切换开机自启动状态
+                            write_log("托盘菜单: 切换开机自启动");
+                            let app_clone = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                match get_autostart_enabled().await {
+                                    Ok(current) => {
+                                        match set_autostart_enabled(!current).await {
+                                            Ok(_) => {
+                                                let status = if !current { "已开启" } else { "已关闭" };
+                                                write_log(&format!("开机自启动: {}", status));
+                                                let _ = app_clone.emit("autostart-changed", !current);
+                                            }
+                                            Err(e) => {
+                                                write_log(&format!("切换开机自启动失败: {}", e));
+                                            }
+                                        }
+                                    }
+                                    Err(e) => {
+                                        write_log(&format!("获取开机自启动状态失败: {}", e));
+                                    }
+                                }
+                            });
+                        }
                         "quit" => {
                             write_log("用户点击退出，程序关闭");
                             app.exit(0);
@@ -601,6 +742,7 @@ pub fn run() {
             install_openclaw,
             get_autostart_enabled,
             set_autostart_enabled,
+            get_openclaw_version,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

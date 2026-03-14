@@ -52,11 +52,18 @@ async function checkOpenClawStatus(): Promise<OpenClawStatus> {
   };
 
   try {
+    // 获取真实版本号
+    try {
+      const version = await invoke<string>('get_openclaw_version');
+      status.version = version;
+    } catch (e) {
+      console.error('Failed to get version:', e);
+    }
+    
     const isRunning = await checkGatewayRunning();
     if (isRunning) {
       status.running = true;
       status.installed = true;
-      status.version = '2026.3.11';
     }
   } catch (e) {
     console.error('Status check error:', e);
