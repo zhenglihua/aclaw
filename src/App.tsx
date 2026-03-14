@@ -318,6 +318,15 @@ function App() {
             <h1>AClaw 龙虾管家</h1>
             <p className="subtitle">OpenClaw 桌面运维工具</p>
             
+            {/* 大字状态指示器 */}
+            <div className={`big-status ${status.running ? 'running' : 'stopped'}`}>
+              <div className="big-status-icon">{status.running ? '✅' : '⏹️'}</div>
+              <div className="big-status-text">
+                {loading ? '检测中...' : status.running ? '运行正常' : '未运行'}
+              </div>
+              {status.running && <div className="big-status-version">{status.version}</div>}
+            </div>
+            
             <div className="status-card">
               <div className="status-item">
                 <span className="label">运行状态</span>

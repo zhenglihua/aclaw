@@ -850,3 +850,50 @@ body {
   color: var(--text-muted);
   text-align: center;
 }
+
+/* 大字状态指示器 */
+.big-status {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 32px;
+  margin: 20px auto;
+  border-radius: 16px;
+  max-width: 320px;
+  transition: all 0.3s ease;
+}
+
+.big-status.running {
+  background: linear-gradient(135deg, #22c55e20, #16a34a20);
+  border: 2px solid #22c55e40;
+}
+
+.big-status.stopped {
+  background: linear-gradient(135deg, #ef444420, #dc262620);
+  border: 2px solid #ef444440;
+}
+
+.big-status-icon {
+  font-size: 48px;
+  margin-bottom: 8px;
+}
+
+.big-status-text {
+  font-size: 24px;
+  font-weight: 700;
+}
+
+.big-status.running .big-status-text {
+  color: #22c55e;
+}
+
+.big-status.stopped .big-status-text {
+  color: #ef4444;
+}
+
+.big-status-version {
+  font-size: 14px;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
