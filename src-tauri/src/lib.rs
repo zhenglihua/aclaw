@@ -40,12 +40,36 @@ fn write_log(msg: &str) {
     }
 }
 
+// 沙盒/便携模式配置
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxConfig {
+    pub enabled: bool,                    // 是否启用沙盒模式
+    pub node_path: String,                // 本地 Node.js 路径
+    pub openclaw_path: String,            // 本地 OpenClaw 路径
+    pub data_dir: String,                 // OpenClaw 数据目录
+}
+
+impl Default for SandboxConfig {
+    fn default() -> Self {
+        let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".to_string());
+        let app_dir = format!("{}/Desktop/AClaw", home);
+        Self {
+            enabled: false,
+            node_path: format!("{}/node/node.exe", app_dir),
+            openclaw_path: format!("{}/openclaw", app_dir),
+            data_dir: format!("{}/data", app_dir),
+        }
+    }
+}
+
 // 守护进程配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GuardConfig {
     pub enabled: bool,
     pub check_interval_secs: u64,
     pub gateway_url: String,
+    pub gateway_port: u16,               // Gateway 端口
+    pub sandbox: SandboxConfig,           // 沙盒配置
 }
 
 impl Default for GuardConfig {
@@ -54,6 +78,8 @@ impl Default for GuardConfig {
             enabled: false,
             check_interval_secs: 10,
             gateway_url: "http://127.0.0.1:18789".to_string(),
+            gateway_port: 18789,
+            sandbox: SandboxConfig::default(),
         }
     }
 }
@@ -64,6 +90,23 @@ pub struct GuardStatus {
     pub enabled: bool,
     pub is_running: bool,
     pub last_check: Option<String>,
+}
+
+// 诊断问题类型
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagnosticIssue {
+    pub code: String,           // 问题代码
+    pub severity: String,       // 严重程度: error, warning, info
+    pub title: String,          // 问题标题
+    pub description: String,    // 问题描述
+    pub fix_action: String,     // 修复操作
+}
+
+// 诊断结果
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagnosticResult {
+    pub overall_status: String,  // overall: ok, warning, error
+    pub issues: Vec<DiagnosticIssue>,
 }
 
 // 守护进程状态管理
@@ -193,8 +236,9 @@ async fn start_gateway(state: Arc<GuardState>) -> Result<(), String> {
         let node_exe = local_node.to_string_lossy();
         let openclaw_mjs = local_openclaw.to_string_lossy();
 
+        // 修复 ArgumentList 格式：使用 @() 数组语法
         let ps_cmd = format!(
-            "Start-Process -FilePath '{}' -ArgumentList '{}','gateway','--port','18789' -WindowStyle Hidden -PassThru",
+            "Start-Process -FilePath '{}' -ArgumentList @('{}','gateway','--port','18789') -WindowStyle Hidden -PassThru",
             node_exe, openclaw_mjs
         );
 
@@ -221,7 +265,7 @@ async fn start_gateway(state: Arc<GuardState>) -> Result<(), String> {
         }
     } else {
         let output = tokio::process::Command::new("powershell")
-            .args(["-Command", "Start-Process openclaw -ArgumentList 'gateway,--port,18789' -WindowStyle Hidden"])
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", "Start-Process openclaw -ArgumentList @('gateway','--port','18789') -WindowStyle Hidden"])
             .output()
             .await
             .map_err(|e| {
@@ -266,26 +310,26 @@ async fn stop_gateway(state: Arc<GuardState>) -> Result<(), String> {
         write_log("守护已设置为 bypass 模式");
     }
     
-    // 首先尝试使用 openclaw gateway stop 命令
+    // 首先尝试使用 openclaw gateway stop 命令（静默执行，不显示窗口）
     if use_local {
         let node_path = app_dir.join("node").join("node.exe").to_string_lossy().to_string();
         let _ = tokio::process::Command::new("powershell")
-            .args(["-Command", &format!("& '{}' '{}' gateway stop", node_path, openclaw_path)])
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &format!("& '{}' '{}' gateway stop", node_path, openclaw_path)])
             .output()
             .await;
     } else {
-        let _ = tokio::process::Command::new("openclaw")
-            .args(["gateway", "stop"])
+        let _ = tokio::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", "openclaw gateway stop"])
             .output()
             .await;
     }
-    
+
     // 等待一下
     tokio::time::sleep(Duration::from_secs(1)).await;
-    
-    // 直接通过端口终止进程
+
+    // 直接通过端口终止进程（静默执行）
     let kill_result = tokio::process::Command::new("powershell")
-        .args(["-Command", 
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command",
             "$p = netstat -ano | findstr ':18789.*LISTENING' | select -First 1; if($p -match '\\s(\\d+)\\s*$'){ taskkill /F /PID $Matches[1] }"])
         .output()
         .await;
@@ -360,12 +404,27 @@ async fn guard_monitor_task(state: Arc<GuardState>) {
                 *last_start = current_time;
             }
 
-            if let Err(e) = start_gateway(state.clone()).await {
-                log::error!("启动 Gateway 失败: {}", e);
+            // 启动 Gateway
+            let start_result = start_gateway(state.clone()).await;
+
+            // 等待一小段时间让进程启动
+            tokio::time::sleep(Duration::from_secs(3)).await;
+
+            // 验证 Gateway 是否真正启动成功
+            let actually_running = check_gateway_running(&config.gateway_url).await;
+
+            if start_result.is_err() {
+                log::error!("启动 Gateway 失败: {}", start_result.err().unwrap());
                 // 增加连续失败计数
                 let mut failures = state.consecutive_failures.lock().await;
                 *failures += 1;
                 write_log(&format!("启动失败，连续失败次数: {}", *failures));
+            } else if !actually_running {
+                // 命令执行成功但 Gateway 未真正运行
+                log::error!("启动命令执行成功但 Gateway 未运行");
+                let mut failures = state.consecutive_failures.lock().await;
+                *failures += 1;
+                write_log(&format!("启动未生效，连续失败次数: {}", *failures));
             } else {
                 log::info!("Gateway 已启动");
                 // 重置连续失败计数
@@ -410,6 +469,288 @@ async fn set_guard_config(
     *current_config = config.clone();
     save_guard_config(&config)?;
     Ok(())
+}
+
+// 获取沙盒配置
+#[tauri::command]
+async fn get_sandbox_config(state: State<'_, Arc<GuardState>>) -> Result<SandboxConfig, String> {
+    let config = state.config.lock().await;
+    Ok(config.sandbox.clone())
+}
+
+// 设置沙盒配置
+#[tauri::command]
+async fn set_sandbox_config(
+    state: State<'_, Arc<GuardState>>,
+    sandbox: SandboxConfig,
+) -> Result<(), String> {
+    let mut config = state.config.lock().await;
+    config.sandbox = sandbox.clone();
+    save_guard_config(&config)?;
+    write_log(&format!("沙盒配置已更新: enabled={}, node={}, openclaw={}",
+        sandbox.enabled, sandbox.node_path, sandbox.openclaw_path));
+    Ok(())
+}
+
+// 获取当前运行模式（便携/全局）
+#[tauri::command]
+async fn get_run_mode(state: State<'_, Arc<GuardState>>) -> Result<String, String> {
+    let config = state.config.lock().await;
+
+    // 检查沙盒模式是否启用
+    if config.sandbox.enabled {
+        // 检查沙盒文件是否存在
+        let node_exists = std::path::Path::new(&config.sandbox.node_path).exists();
+        let openclaw_exists = std::path::Path::new(&config.sandbox.openclaw_path)
+            .join("node_modules")
+            .join("openclaw")
+            .join("openclaw.mjs")
+            .exists();
+
+        if node_exists && openclaw_exists {
+            return Ok("sandbox".to_string());
+        } else {
+            return Ok("sandbox_disabled".to_string());
+        }
+    }
+
+    // 检查是否存在自动检测的便携模式
+    let app_dir = get_app_dir();
+    let local_node = app_dir.join("node").join("node.exe");
+    let local_openclaw = app_dir.join("openclaw").join("node_modules").join("openclaw").join("openclaw.mjs");
+
+    if local_node.exists() && local_openclaw.exists() {
+        Ok("sandbox_auto".to_string())
+    } else {
+        Ok("global".to_string())
+    }
+}
+
+// 检测沙盒路径是否有效
+#[tauri::command]
+async fn check_sandbox_paths(sandbox: SandboxConfig) -> Result<bool, String> {
+    let node_exists = std::path::Path::new(&sandbox.node_path).exists();
+    let openclaw_mjs = std::path::Path::new(&sandbox.openclaw_path)
+        .join("node_modules")
+        .join("openclaw")
+        .join("openclaw.mjs");
+    let openclaw_exists = openclaw_mjs.exists();
+
+    Ok(node_exists && openclaw_exists)
+}
+
+// 运行诊断检查
+#[tauri::command]
+async fn run_diagnostics(state: State<'_, Arc<GuardState>>) -> Result<DiagnosticResult, String> {
+    let mut issues = Vec::new();
+    let config = state.config.lock().await.clone();
+
+    // 1. 检查 Gateway 运行状态
+    let is_running = check_gateway_running(&config.gateway_url).await;
+    if !is_running {
+        issues.push(DiagnosticIssue {
+            code: "GATEWAY_NOT_RUNNING".to_string(),
+            severity: "error".to_string(),
+            title: "Gateway 未运行".to_string(),
+            description: "OpenClaw Gateway 当前未运行".to_string(),
+            fix_action: "start_gateway".to_string(),
+        });
+    }
+
+    // 2. 检查端口占用（使用 PowerShell 隐藏窗口）
+    let port = config.gateway_port;
+    let port_check = tokio::process::Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", "netstat -ano"])
+        .output()
+        .await;
+
+    if let Ok(output) = port_check {
+        let output_str = String::from_utf8_lossy(&output.stdout);
+        let port_str = format!(":{}", port);
+        if !output_str.contains(&port_str) {
+            if !is_running {
+                issues.push(DiagnosticIssue {
+                    code: "PORT_AVAILABLE".to_string(),
+                    severity: "info".to_string(),
+                    title: "端口可用".to_string(),
+                    description: format!("端口 {} 未被占用，可以启动 Gateway", port),
+                    fix_action: "none".to_string(),
+                });
+            }
+        } else {
+            // 端口被占用，检查是否是 Gateway
+            if !is_running {
+                issues.push(DiagnosticIssue {
+                    code: "PORT_OCCUPIED".to_string(),
+                    severity: "error".to_string(),
+                    title: "端口被占用".to_string(),
+                    description: format!("端口 {} 被其他程序占用", port),
+                    fix_action: "kill_port".to_string(),
+                });
+            }
+        }
+    }
+
+    // 3. 检查沙盒配置
+    if config.sandbox.enabled {
+        let node_exists = std::path::Path::new(&config.sandbox.node_path).exists();
+        let openclaw_dir = std::path::Path::new(&config.sandbox.openclaw_path);
+        let openclaw_exists = openclaw_dir.join("node_modules").join("openclaw").join("openclaw.mjs").exists();
+
+        if !node_exists {
+            issues.push(DiagnosticIssue {
+                code: "NODE_NOT_FOUND".to_string(),
+                severity: "error".to_string(),
+                title: "Node.js 未找到".to_string(),
+                description: format!("配置的 Node.js 路径不存在: {}", config.sandbox.node_path),
+                fix_action: "fix_node_path".to_string(),
+            });
+        }
+
+        if !openclaw_exists {
+            issues.push(DiagnosticIssue {
+                code: "OPENCLAW_NOT_FOUND".to_string(),
+                severity: "error".to_string(),
+                title: "OpenClaw 未找到".to_string(),
+                description: format!("配置的 OpenClaw 目录不存在或未正确安装: {}", config.sandbox.openclaw_path),
+                fix_action: "fix_openclaw_path".to_string(),
+            });
+        }
+    } else {
+        // 检查自动检测的便携模式
+        let app_dir = get_app_dir();
+        let local_node = app_dir.join("node").join("node.exe");
+        let local_openclaw = app_dir.join("openclaw").join("node_modules").join("openclaw").join("openclaw.mjs");
+
+        if !local_node.exists() && !local_openclaw.exists() {
+            // 检查全局安装
+            let which_result = tokio::process::Command::new("where")
+                .arg("openclaw")
+                .output()
+                .await;
+
+            if which_result.map(|o| !o.status.success()).unwrap_or(true) {
+                issues.push(DiagnosticIssue {
+                    code: "NO_OPENCLAW".to_string(),
+                    severity: "warning".to_string(),
+                    title: "未安装 OpenClaw".to_string(),
+                    description: "未找到本地便携版或全局安装的 OpenClaw".to_string(),
+                    fix_action: "install_openclaw".to_string(),
+                });
+            }
+        }
+    }
+
+    // 4. 检查 Node.js 版本
+    let node_check = tokio::process::Command::new("node")
+        .args(["--version"])
+        .output()
+        .await;
+
+    if config.sandbox.enabled && config.sandbox.node_path.is_empty() {
+        if node_check.is_err() {
+            issues.push(DiagnosticIssue {
+                code: "NO_NODE".to_string(),
+                severity: "error".to_string(),
+                title: "Node.js 不可用".to_string(),
+                description: "系统未安装 Node.js，且未配置沙盒模式".to_string(),
+                fix_action: "install_node".to_string(),
+            });
+        }
+    }
+
+    // 确定整体状态
+    let overall_status = if issues.iter().any(|i| i.severity == "error") {
+        "error"
+    } else if issues.iter().any(|i| i.severity == "warning") {
+        "warning"
+    } else {
+        "ok"
+    };
+
+    Ok(DiagnosticResult {
+        overall_status: overall_status.to_string(),
+        issues,
+    })
+}
+
+// 修复问题
+#[tauri::command]
+async fn fix_issue(state: State<'_, Arc<GuardState>>, issue_code: String) -> Result<String, String> {
+    write_log(&format!("执行修复: {}", issue_code));
+
+    match issue_code.as_str() {
+        "start_gateway" => {
+            // 启动 Gateway
+            start_gateway(state.inner().clone()).await?;
+            Ok("Gateway 已启动".to_string())
+        }
+        "kill_port" => {
+            // 杀死占用端口的进程
+            let config = state.config.lock().await.clone();
+            let port = config.gateway_port;
+
+            // 查找占用端口的进程
+            let netstat = tokio::process::Command::new("netstat")
+                .args(["-ano"])
+                .output()
+                .await
+                .map_err(|e| e.to_string())?;
+
+            let output_str = String::from_utf8_lossy(&netstat.stdout);
+            let port_str = format!(":{}", port);
+
+            for line in output_str.lines() {
+                if line.contains(&port_str) && line.contains("LISTENING") {
+                    // 提取 PID
+                    let parts: Vec<&str> = line.split_whitespace().collect();
+                    if let Some(pid_str) = parts.last() {
+                        if let Ok(pid) = pid_str.parse::<u32>() {
+                            if pid > 0 {
+                                write_log(&format!("杀死占用端口 {} 的进程 PID: {}", port, pid));
+                                // 使用 PowerShell 隐藏窗口执行 taskkill
+                                let _ = tokio::process::Command::new("powershell")
+                                    .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &format!("taskkill /F /PID {}", pid)])
+                                    .output()
+                                    .await;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Ok("端口已释放".to_string())
+        }
+        "fix_node_path" | "fix_openclaw_path" => {
+            // 重新检查路径
+            let config = state.config.lock().await.clone();
+            if config.sandbox.enabled {
+                let node_exists = std::path::Path::new(&config.sandbox.node_path).exists();
+                let openclaw_exists = std::path::Path::new(&config.sandbox.openclaw_path)
+                    .join("node_modules")
+                    .join("openclaw")
+                    .join("openclaw.mjs")
+                    .exists();
+
+                if !node_exists {
+                    return Err("Node.js 路径无效，请重新配置".to_string());
+                }
+                if !openclaw_exists {
+                    return Err("OpenClaw 路径无效，请重新配置".to_string());
+                }
+            }
+            Ok("路径验证通过".to_string())
+        }
+        "install_openclaw" => {
+            // 安装 OpenClaw
+            install_openclaw().await?;
+            Ok("OpenClaw 已安装".to_string())
+        }
+        "install_node" => {
+            Err("请安装 Node.js 或配置沙盒模式".to_string())
+        }
+        _ => Err(format!("未知的修复操作: {}", issue_code))
+    }
 }
 
 #[tauri::command]
@@ -489,12 +830,97 @@ async fn start_gateway_command(state: State<'_, Arc<GuardState>>) -> Result<(), 
         *failures = 0;
     }
 
-    start_gateway(state.inner().clone()).await
+    // 清除守护 bypass，让守护可以正常工作
+    {
+        let mut bypass = state.guard_bypass.lock().await;
+        *bypass = false;
+    }
+
+    // 启动 Gateway
+    let start_result = start_gateway(state.inner().clone()).await;
+
+    if let Err(e) = &start_result {
+        write_log(&format!("启动命令执行失败: {:?}", e));
+        return Err(start_result.err().unwrap());
+    }
+
+    // 延迟检查启动结果（快速检查 + 渐进式等待）
+    // 注意：这里不阻塞命令返回，而是在后台异步检查后发送事件
+    let state_clone = state.inner().clone();
+    let app_handle = state.app_handle.lock().await.clone();
+    tauri::async_runtime::spawn(async move {
+        // 快速检查策略：立即检查1次，然后等待后检查2次
+        let mut actually_running: bool;
+
+        // 第1次：等待5秒后检查（Gateway 通常在这个时间内启动）
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        {
+            let config = state_clone.config.lock().await.clone();
+            actually_running = check_gateway_running(&config.gateway_url).await;
+        }
+
+        if actually_running {
+            // 启动成功
+            write_log("启动确认：Gateway 已成功启动，发送事件");
+            if let Some(handle) = app_handle.as_ref() {
+                let _ = handle.emit("gateway-started", ());
+            }
+            return;
+        }
+
+        // 第2次：如果还没启动，等3秒再检查
+        write_log("启动确认：第1次检查 Gateway 未运行，等待3秒...");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        {
+            let config = state_clone.config.lock().await.clone();
+            actually_running = check_gateway_running(&config.gateway_url).await;
+        }
+
+        if actually_running {
+            write_log("启动确认：Gateway 已成功启动（第2次检查），发送事件");
+            if let Some(handle) = app_handle.as_ref() {
+                let _ = handle.emit("gateway-started", ());
+            }
+            return;
+        }
+
+        // 第3次：如果还没启动，再等3秒（最后一次尝试）
+        write_log("启动确认：第2次检查 Gateway 未运行，等待3秒...");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        {
+            let config = state_clone.config.lock().await.clone();
+            actually_running = check_gateway_running(&config.gateway_url).await;
+        }
+
+        if actually_running {
+            write_log("启动确认：Gateway 已成功启动（第3次检查），发送事件");
+            if let Some(handle) = app_handle.as_ref() {
+                let _ = handle.emit("gateway-started", ());
+            }
+        } else {
+            write_log("启动确认：Gateway 启动失败");
+            if let Some(handle) = app_handle.as_ref() {
+                let _ = handle.emit("gateway-failed", ());
+            }
+        }
+    });
+
+    write_log("手动启动：启动命令已发送");
+    Ok(())
 }
 
 #[tauri::command]
 async fn stop_gateway_command(state: State<'_, Arc<GuardState>>) -> Result<(), String> {
-    stop_gateway(state.inner().clone()).await
+    let result = stop_gateway(state.inner().clone()).await;
+
+    // 发送 gateway-stopped 事件通知前端
+    if result.is_ok() {
+        if let Some(app_handle) = state.app_handle.lock().await.as_ref() {
+            let _ = app_handle.emit("gateway-stopped", ());
+        }
+    }
+
+    result
 }
 
 #[tauri::command]
@@ -665,8 +1091,8 @@ fn send_notification(app: &AppHandle, title: &str, body: &str) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    write_log("AClaw 启动中...");
-    log::info!("AClaw 守护进程启动中...");
+    write_log("龙虾助手 启动中...");
+    log::info!("龙虾助手 守护进程启动中...");
     
     let guard_state = Arc::new(GuardState::new());
     let guard_state_clone = guard_state.clone();
@@ -697,7 +1123,7 @@ pub fn run() {
         .manage(guard_state)
         .setup(move |app| {
             let window = app.get_webview_window("main").unwrap();
-            window.set_title("AClaw 龙虾管家").unwrap();
+            window.set_title("龙虾助手").unwrap();
             
             // 创建托盘菜单
             let menu = create_tray_menu(app.handle())?;
@@ -709,7 +1135,7 @@ pub fn run() {
             let _tray = TrayIconBuilder::new()
                 .icon(icon)
                 .menu(&menu)
-                .tooltip("AClaw 龙虾管家")
+                .tooltip("龙虾助手")
                 .on_menu_event(|app, event| {
                     match event.id.as_ref() {
                         "show" => {
@@ -824,6 +1250,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_guard_config,
             set_guard_config,
+            get_sandbox_config,
+            set_sandbox_config,
+            get_run_mode,
+            check_sandbox_paths,
+            run_diagnostics,
+            fix_issue,
             get_guard_status,
             check_gateway_status,
             start_gateway_command,

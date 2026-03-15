@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "AClaw",
+  "productName": "龙虾助手",
   "version": "1.0.0",
-  "identifier": "com.aclaw.desktop",
+  "identifier": "com.longxiazhushou.desktop",
   "build": {
     "beforeBuildCommand": "npm run build",
     "beforeDevCommand": "npm run dev",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "AClaw 龙虾管家",
+        "title": "龙虾助手",
         "width": 900,
         "height": 600,
         "resizable": true,
@@ -25,7 +25,10 @@
   },
   "bundle": {
     "active": true,
-    "targets": []
+    "targets": [],
+    "icon": [
+      "icons/icon.png"
+    ]
   },
   "plugins": {
     "shell": {

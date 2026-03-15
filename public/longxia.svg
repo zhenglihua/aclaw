@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- 背景圆形 -->
+  <circle cx="128" cy="128" r="120" fill="#FF6B35"/>
+
+  <!-- 龙虾身体 -->
+  <ellipse cx="128" cy="140" rx="50" ry="35" fill="#FFFFFF"/>
+
+  <!-- 龙虾头部 -->
+  <circle cx="128" cy="105" r="30" fill="#FFFFFF"/>
+
+  <!-- 龙虾眼睛 -->
+  <circle cx="118" cy="95" r="5" fill="#333333"/>
+  <circle cx="138" cy="95" r="5" fill="#333333"/>
+
+  <!-- 龙虾触角 -->
+  <path d="M100 90 Q80 60 60 50" stroke="#FFFFFF" stroke-width="4" fill="none"/>
+  <path d="M156 90 Q176 60 196 50" stroke="#FFFFFF" stroke-width="4" fill="none"/>
+
+  <!-- 龙虾尾巴 -->
+  <path d="M128 175 Q100 200 80 220" stroke="#FFFFFF" stroke-width="8" fill="none" stroke-linecap="round"/>
+  <path d="M128 175 Q156 200 176 220" stroke="#FFFFFF" stroke-width="8" fill="none" stroke-linecap="round"/>
+
+  <!-- 龙虾钳子 -->
+  <path d="M85 120 Q60 100 50 80" stroke="#FFFFFF" stroke-width="10" fill="none" stroke-linecap="round"/>
+  <path d="M171 120 Q196 100 206 80" stroke="#FFFFFF" stroke-width="10" fill="none" stroke-linecap="round"/>
+
+  <!-- 钳子开口 -->
+  <circle cx="50" cy="75" r="8" fill="#FF6B35"/>
+  <circle cx="206" cy="75" r="8" fill="#FF6B35"/>
+
+  <!-- 龙虾腿 -->
+  <line x1="100" y1="155" x2="70" y2="170" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+  <line x1="110" y1="160" x2="85" y2="180" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+  <line x1="156" y1="160" x2="171" y2="180" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+  <line x1="166" y1="155" x2="186" y2="170" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+</svg>

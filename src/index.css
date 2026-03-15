@@ -710,6 +710,213 @@ body {
   padding: 8px 0;
 }
 
+/* 运行模式显示 */
+.run-mode-display {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mode-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 16px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.mode-badge.global {
+  background: var(--color-primary-light);
+  color: #fff;
+}
+
+.mode-badge.sandbox {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+}
+
+.mode-hint {
+  font-size: 13px;
+  color: var(--color-warning);
+}
+
+/* 沙盒配置描述 */
+.config-desc {
+  font-size: 13px;
+  color: var(--text-muted);
+  margin-bottom: 16px;
+}
+
+/* 路径验证指示器 */
+.valid-indicator {
+  margin-top: 12px;
+  padding: 8px 12px;
+  background: var(--color-success-bg);
+  color: var(--color-success);
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+/* 诊断界面 */
+.diagnostic-header {
+  margin-bottom: 16px;
+}
+
+.diagnostic-summary {
+  margin-bottom: 20px;
+}
+
+.status-overview {
+  padding: 16px 24px;
+  border-radius: 12px;
+  font-size: 18px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.status-overview.ok {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+}
+
+.status-overview.warning {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+
+.status-overview.error {
+  background: var(--color-error-bg);
+  color: var(--color-error);
+}
+
+.issues-list {
+  margin-bottom: 20px;
+}
+
+.issues-list h3 {
+  font-size: 16px;
+  margin-bottom: 12px;
+  color: var(--text);
+}
+
+.issue-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 12px;
+}
+
+.issue-card.error {
+  border-left: 4px solid var(--color-error);
+}
+
+.issue-card.warning {
+  border-left: 4px solid var(--color-warning);
+}
+
+.issue-card.info {
+  border-left: 4px solid var(--color-primary-light);
+}
+
+.issue-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.issue-severity {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.issue-severity.error {
+  color: var(--color-error);
+}
+
+.issue-severity.warning {
+  color: var(--color-warning);
+}
+
+.issue-severity.info {
+  color: var(--color-primary-light);
+}
+
+.issue-title {
+  font-weight: 500;
+  color: var(--text);
+}
+
+.issue-description {
+  font-size: 14px;
+  color: var(--text-secondary);
+  margin-bottom: 12px;
+}
+
+.btn-fix {
+  background: var(--color-accent);
+  color: white;
+  border: none;
+  padding: 8px 16px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.btn-fix:hover {
+  background: var(--color-accent-hover);
+}
+
+.btn-fix:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.no-issues {
+  text-align: center;
+  padding: 32px;
+  color: var(--color-success);
+  font-size: 16px;
+}
+
+/* 状态项 */
+.status-item {
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.status-item:last-child {
+  border-bottom: none;
+}
+
+.status-item .label {
+  color: var(--text-muted);
+}
+
+.status-item .value {
+  font-weight: 500;
+}
+
+.status-item .value.success {
+  color: var(--color-success);
+}
+
+.status-item .value.error {
+  color: var(--color-error);
+}
+
+/* 配置输入框宽度调整 */
+.config-item input[type="text"] {
+  flex: 1;
+  max-width: 280px;
+  margin-left: 12px;
+}
+
 /* Troubleshoot */
 .troubleshoot-tools {
   display: grid;
@@ -929,6 +1136,11 @@ body {
   border: 2px solid #ef444440;
 }
 
+.big-status.error {
+  background: linear-gradient(135deg, #f59e0b20, #d9770620);
+  border: 2px solid #f59e0b40;
+}
+
 .big-status-icon {
   font-size: 36px;
   margin-bottom: 4px;
@@ -945,6 +1157,10 @@ body {
 
 .big-status.stopped .big-status-text {
   color: #ef4444;
+}
+
+.big-status.error .big-status-text {
+  color: #f59e0b;
 }
 
 .big-status-version {

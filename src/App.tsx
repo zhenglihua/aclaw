@@ -9,6 +9,7 @@ interface OpenClawStatus {
   running: boolean;
   version: string;
   gatewayPort: number;
+  error?: string | null;
 }
 
 interface GuardStatus {
@@ -16,6 +17,107 @@ interface GuardStatus {
   active: boolean;
   lastCheck: string;
   autoRestartCount: number;
+}
+
+// 沙盒/便携模式配置
+interface SandboxConfig {
+  enabled: boolean;
+  node_path: string;
+  openclaw_path: string;
+  data_dir: string;
+}
+
+// 运行模式
+type RunMode = 'global' | 'sandbox' | 'sandbox_auto' | 'sandbox_disabled';
+
+// 诊断问题
+interface DiagnosticIssue {
+  code: string;
+  severity: string;
+  title: string;
+  description: string;
+  fix_action: string;
+}
+
+// 诊断结果
+interface DiagnosticResult {
+  overall_status: string;
+  issues: DiagnosticIssue[];
+}
+
+// 运行诊断
+async function runDiagnostics(): Promise<DiagnosticResult> {
+  try {
+    return await invoke<DiagnosticResult>('run_diagnostics');
+  } catch (e) {
+    console.error('Failed to run diagnostics:', e);
+    return {
+      overall_status: 'error',
+      issues: [{
+        code: 'UNKNOWN',
+        severity: 'error',
+        title: '诊断失败',
+        description: String(e),
+        fix_action: 'none',
+      }],
+    };
+  }
+}
+
+// 修复问题
+async function fixIssue(issueCode: string): Promise<string> {
+  try {
+    return await invoke<string>('fix_issue', { issueCode });
+  } catch (e) {
+    console.error('Failed to fix issue:', e);
+    return String(e);
+  }
+}
+
+// 获取沙盒配置
+async function getSandboxConfig(): Promise<SandboxConfig> {
+  try {
+    return await invoke<SandboxConfig>('get_sandbox_config');
+  } catch (e) {
+    console.error('Failed to get sandbox config:', e);
+    return {
+      enabled: false,
+      node_path: '',
+      openclaw_path: '',
+      data_dir: '',
+    };
+  }
+}
+
+// 保存沙盒配置到后端
+async function saveSandboxConfigToBackend(config: SandboxConfig): Promise<boolean> {
+  try {
+    await invoke('set_sandbox_config', { sandbox: config });
+    return true;
+  } catch (e) {
+    console.error('Failed to save sandbox config:', e);
+    return false;
+  }
+}
+
+// 获取当前运行模式
+async function getRunMode(): Promise<RunMode> {
+  try {
+    return await invoke<RunMode>('get_run_mode');
+  } catch (e) {
+    console.error('Failed to get run mode:', e);
+    return 'global';
+  }
+}
+
+// 检测沙盒路径是否有效
+async function checkSandboxPaths(config: SandboxConfig): Promise<boolean> {
+  try {
+    return await invoke<boolean>('check_sandbox_paths', { sandbox: config });
+  } catch (e) {
+    console.error('Failed to check sandbox paths:', e);
+    return false;
+  }
 }
 
 // Check if Gateway is running via backend
@@ -49,6 +151,7 @@ async function checkOpenClawStatus(): Promise<OpenClawStatus> {
     running: false,
     version: '未知',
     gatewayPort: 18789,
+    error: null,
   };
 
   try {
@@ -173,17 +276,32 @@ function App() {
     running: false,
     version: '检测中...',
     gatewayPort: 18789,
+    error: null,
   });
   const [loading, setLoading] = useState(false);
+  const [operation, setOperation] = useState<'start' | 'stop' | null>(null);
   const [guard, setGuard] = useState<GuardStatus>(loadGuardConfig);
   const [autoStart, setAutoStart] = useState(false);
   const [showCommandPanel, setShowCommandPanel] = useState(false);
+  const [runMode, setRunMode] = useState<RunMode>('global');
+  const [sandboxConfig, setSandboxConfig] = useState<SandboxConfig>({
+    enabled: false,
+    node_path: '',
+    openclaw_path: '',
+    data_dir: '',
+  });
+  const [sandboxValid, setSandboxValid] = useState(false);
+  const [diagnostic, setDiagnostic] = useState<DiagnosticResult | null>(null);
+  const [diagnosing, setDiagnosing] = useState(false);
+  const [fixing, setFixing] = useState<string | null>(null);
   const guardTimerRef = useRef<number | null>(null);
 
   // Check status on mount
   useEffect(() => {
     checkStatus();
     checkAutoStart();
+    checkSandboxConfig();
+    runDiagnosticCheck();
     
     // Setup keyboard shortcut Ctrl+Shift+L to show command panel
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -214,6 +332,24 @@ function App() {
         running: backendStatus.is_running,
         installed: backendStatus.is_running,
       }));
+    });
+
+    // Listen for gateway started/stopped events to update loading state
+    // 注意：不再调用 checkStatus()，因为它会设置 loading=true 导致按钮闪烁
+    listen('gateway-started', () => {
+      setStatus(prev => ({ ...prev, running: true, installed: true, error: null }));
+      setLoading(false);
+      setOperation(null);
+    });
+    listen('gateway-stopped', () => {
+      setStatus(prev => ({ ...prev, running: false, error: null }));
+      setLoading(false);
+      setOperation(null);
+    });
+    listen('gateway-failed', () => {
+      setStatus(prev => ({ ...prev, error: '启动失败' }));
+      setLoading(false);
+      setOperation(null);
     });
   }, []);
 
@@ -270,6 +406,68 @@ function App() {
     }
   };
 
+  // 检查沙盒配置
+  const checkSandboxConfig = async () => {
+    try {
+      // 获取运行模式
+      const mode = await getRunMode();
+      setRunMode(mode);
+
+      // 获取沙盒配置
+      const config = await getSandboxConfig();
+      setSandboxConfig(config);
+
+      // 检查路径是否有效
+      if (config.node_path || config.openclaw_path) {
+        const valid = await checkSandboxPaths(config);
+        setSandboxValid(valid);
+      }
+    } catch (e) {
+      console.error('Failed to check sandbox config:', e);
+    }
+  };
+
+  // 保存沙盒配置
+  const saveSandboxConfig = async (config: SandboxConfig) => {
+    const success = await saveSandboxConfigToBackend(config);
+    if (success) {
+      // 更新本地状态
+      setSandboxConfig(config);
+      // 重新检查有效性
+      const valid = await checkSandboxPaths(config);
+      setSandboxValid(valid);
+    }
+    return success;
+  };
+
+  // 运行诊断
+  const runDiagnosticCheck = async () => {
+    setDiagnosing(true);
+    try {
+      const result = await runDiagnostics();
+      setDiagnostic(result);
+    } catch (e) {
+      console.error('Diagnostic failed:', e);
+    }
+    setDiagnosing(false);
+  };
+
+  // 修复问题
+  const handleFix = async (issueCode: string) => {
+    setFixing(issueCode);
+    try {
+      const result = await fixIssue(issueCode);
+      alert(result);
+      // 重新诊断
+      await runDiagnosticCheck();
+      // 刷新状态
+      await checkStatus();
+    } catch (e) {
+      alert('修复失败: ' + e);
+    }
+    setFixing(null);
+  };
+
   // Toggle autostart
   const toggleAutoStart = async () => {
     const newEnabled = !autoStart;
@@ -307,35 +505,45 @@ function App() {
   // 启动 Gateway
   const handleStart = async () => {
     setLoading(true);
+    setOperation('start');
+    setStatus(prev => ({ ...prev, error: null })); // 清除之前的错误
     try {
       await invoke('start_gateway_command');
-      // 发送通知
-      if ('Notification' in window && Notification.permission === 'granted') {
-        new Notification('AClaw', { body: '🚀 Gateway 已启动' });
-      }
-      // 等待几秒后刷新状态
-      setTimeout(() => checkStatus(), 3000);
+      // 后备超时：30秒后强制重置状态（防止事件未触发）
+      setTimeout(() => {
+        setLoading(false);
+        setOperation(null);
+        // 超时后检查实际状态
+        checkStatus();
+      }, 20000);
     } catch (e) {
       console.error('Failed to start:', e);
+      setLoading(false);
+      setOperation(null);
+      // 直接在状态图显示错误
+      setStatus(prev => ({ ...prev, error: '启动命令执行失败' }));
     }
-    setLoading(false);
   };
 
   // 停止 Gateway
   const handleStop = async () => {
     setLoading(true);
+    setOperation('stop');
     try {
       await invoke('stop_gateway_command');
-      // 发送通知
-      if ('Notification' in window && Notification.permission === 'granted') {
-        new Notification('AClaw', { body: '⏹️ Gateway 已停止' });
-      }
-      // 等待几秒后刷新状态
-      setTimeout(() => checkStatus(), 3000);
+      // 后备超时：30秒后强制重置状态（防止事件未触发）
+      setTimeout(() => {
+        setLoading(false);
+        setOperation(null);
+        checkStatus();
+      }, 20000);
     } catch (e) {
       console.error('Failed to stop:', e);
+      setLoading(false);
+      setOperation(null);
+      // 直接在状态图显示错误
+      setStatus(prev => ({ ...prev, error: '停止命令执行失败' }));
     }
-    setLoading(false);
   };
 
   const renderContent = () => {
@@ -344,14 +552,16 @@ function App() {
         return (
           <div className="home">
             <div className="logo">🦐</div>
-            <h1>AClaw 龙虾管家</h1>
+            <h1>龙虾助手</h1>
             <p className="subtitle">OpenClaw 桌面运维工具</p>
             
             {/* 大字状态指示器 */}
-            <div className={`big-status ${status.running ? 'running' : 'stopped'}`}>
-              <div className="big-status-icon">{status.running ? '✅' : '⏹️'}</div>
+            <div className={`big-status ${status.running ? 'running' : (status.error ? 'error' : 'stopped')}`}>
+              <div className="big-status-icon">
+                {status.error ? '❌' : (status.running ? '✅' : '⏹️')}
+              </div>
               <div className="big-status-text">
-                {loading ? '检测中...' : status.running ? '运行正常' : '未运行'}
+                {status.error || (loading ? '检测中...' : (status.running ? '运行正常' : '未运行'))}
               </div>
               {status.running && <div className="big-status-version">{status.version}</div>}
             </div>
@@ -359,8 +569,8 @@ function App() {
             <div className="status-card">
               <div className="status-item">
                 <span className="label">运行状态</span>
-                <span className={`value ${status.running ? 'success' : 'error'}`}>
-                  {loading ? '检测中...' : status.running ? '运行中' : '未运行'}
+                <span className={`value ${status.running ? 'success' : (status.error ? 'error' : 'warning')}`}>
+                  {status.error || (loading ? '检测中...' : (status.running ? '运行中' : '未运行'))}
                 </span>
               </div>
               <div className="status-item">
@@ -382,20 +592,20 @@ function App() {
 
             <div className="quick-actions">
               {!status.running ? (
-                <button 
-                  className="btn-primary" 
+                <button
+                  className="btn-primary"
                   onClick={handleStart}
                   disabled={loading}
                 >
-                  {loading ? '启动中...' : '启动'}
+                  {operation === 'start' ? '启动中...' : (loading ? '检测中...' : '启动')}
                 </button>
               ) : (
-                <button 
-                  className="btn-warning" 
+                <button
+                  className="btn-warning"
                   onClick={handleStop}
                   disabled={loading}
                 >
-                  {loading ? '停止中...' : '停止'}
+                  {operation === 'stop' ? '停止中...' : (loading ? '检测中...' : '停止')}
                 </button>
               )}
               <button 
@@ -411,39 +621,213 @@ function App() {
           </div>
         );
 
+      case 'status':
+        return (
+          <div className="status">
+            <h2>📊 状态监控</h2>
+
+            {/* 诊断运行状态 */}
+            <div className="diagnostic-header">
+              <button
+                className="btn-primary"
+                onClick={runDiagnosticCheck}
+                disabled={diagnosing}
+              >
+                {diagnosing ? '诊断中...' : '🔍 重新诊断'}
+              </button>
+            </div>
+
+            {/* 整体状态 */}
+            {diagnostic && (
+              <div className="diagnostic-summary">
+                <div className={`status-overview ${diagnostic.overall_status}`}>
+                  {diagnostic.overall_status === 'ok' && '✅ 运行正常'}
+                  {diagnostic.overall_status === 'warning' && '⚠️ 存在警告'}
+                  {diagnostic.overall_status === 'error' && '❌ 存在错误'}
+                </div>
+              </div>
+            )}
+
+            {/* 问题列表 */}
+            {diagnostic && diagnostic.issues.length > 0 && (
+              <div className="issues-list">
+                <h3>检测到的问题</h3>
+                {diagnostic.issues.map((issue, index) => (
+                  <div key={index} className={`issue-card ${issue.severity}`}>
+                    <div className="issue-header">
+                      <span className={`issue-severity ${issue.severity}`}>
+                        {issue.severity === 'error' && '🔴 错误'}
+                        {issue.severity === 'warning' && '🟡 警告'}
+                        {issue.severity === 'info' && '🔵 提示'}
+                      </span>
+                      <span className="issue-title">{issue.title}</span>
+                    </div>
+                    <p className="issue-description">{issue.description}</p>
+                    {issue.fix_action !== 'none' && (
+                      <button
+                        className="btn-fix"
+                        onClick={() => handleFix(issue.fix_action)}
+                        disabled={fixing === issue.fix_action}
+                      >
+                        {fixing === issue.fix_action ? '修复中...' : '🔧 一键修复'}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {diagnostic && diagnostic.issues.length === 0 && (
+              <div className="no-issues">
+                <p>🎉 未检测到问题</p>
+              </div>
+            )}
+
+            {/* 当前运行状态 */}
+            <div className="config-section">
+              <h3>当前状态</h3>
+              <div className="status-item">
+                <span className="label">Gateway</span>
+                <span className={`value ${status.running ? 'success' : 'error'}`}>
+                  {status.running ? '运行中' : '未运行'}
+                </span>
+              </div>
+              <div className="status-item">
+                <span className="label">版本</span>
+                <span className="value">{status.version}</span>
+              </div>
+              <div className="status-item">
+                <span className="label">端口</span>
+                <span className="value">{status.gatewayPort}</span>
+              </div>
+              <div className="status-item">
+                <span className="label">运行模式</span>
+                <span className="value">
+                  {runMode === 'global' && '🌐 全局'}
+                  {runMode === 'sandbox' && '📦 便携'}
+                  {runMode === 'sandbox_auto' && '📦 便携(自动)'}
+                  {runMode === 'sandbox_disabled' && '⚠️ 便携未配置'}
+                </span>
+              </div>
+            </div>
+          </div>
+        );
+
       case 'config':
         return (
           <div className="config">
             <h2>⚙️ 配置管理</h2>
 
+            {/* 运行模式显示 */}
+            <div className="config-section">
+              <h3>运行模式</h3>
+              <div className="run-mode-display">
+                <span className={`mode-badge ${runMode.includes('sandbox') ? 'sandbox' : 'global'}`}>
+                  {runMode === 'global' && '🌐 全局模式'}
+                  {runMode === 'sandbox' && '📦 便携模式'}
+                  {runMode === 'sandbox_auto' && '📦 便携模式 (自动检测)'}
+                  {runMode === 'sandbox_disabled' && '⚠️ 便携模式 (未配置)'}
+                </span>
+                {runMode === 'sandbox_disabled' && (
+                  <p className="mode-hint">请配置下方的沙盒路径</p>
+                )}
+              </div>
+            </div>
+
+            {/* 沙盒配置 */}
+            <div className="config-section">
+              <h3>📦 沙盒/便携模式配置</h3>
+              <p className="config-desc">配置本地 Node.js 和 OpenClaw 路径，无需全局安装</p>
+
+              <div className="channel-toggle">
+                <span>启用沙盒模式</span>
+                <input
+                  type="checkbox"
+                  checked={sandboxConfig.enabled}
+                  onChange={(e) => {
+                    const newConfig = { ...sandboxConfig, enabled: e.target.checked };
+                    setSandboxConfig(newConfig);
+                    saveSandboxConfig(newConfig);
+                  }}
+                />
+              </div>
+
+              <div className="config-item">
+                <label>Node.js 路径</label>
+                <input
+                  type="text"
+                  value={sandboxConfig.node_path}
+                  placeholder="例如: 桌面\AClaw\node\node.exe"
+                  onChange={(e) => setSandboxConfig({ ...sandboxConfig, node_path: e.target.value })}
+                  onBlur={() => saveSandboxConfig(sandboxConfig)}
+                />
+              </div>
+
+              <div className="config-item">
+                <label>OpenClaw 目录</label>
+                <input
+                  type="text"
+                  value={sandboxConfig.openclaw_path}
+                  placeholder="例如: 桌面\AClaw\openclaw"
+                  onChange={(e) => setSandboxConfig({ ...sandboxConfig, openclaw_path: e.target.value })}
+                  onBlur={() => saveSandboxConfig(sandboxConfig)}
+                />
+              </div>
+
+              <div className="config-item">
+                <label>数据目录</label>
+                <input
+                  type="text"
+                  value={sandboxConfig.data_dir}
+                  placeholder="例如: 桌面\AClaw\data"
+                  onChange={(e) => setSandboxConfig({ ...sandboxConfig, data_dir: e.target.value })}
+                  onBlur={() => saveSandboxConfig(sandboxConfig)}
+                />
+              </div>
+
+              <button
+                className="btn-secondary"
+                onClick={async () => {
+                  const valid = await checkSandboxPaths(sandboxConfig);
+                  setSandboxValid(valid);
+                  if (valid) {
+                    alert('路径验证通过 ✓');
+                  } else {
+                    alert('路径验证失败，请检查 Node.js 和 OpenClaw 是否正确安装');
+                  }
+                }}
+              >
+                验证路径
+              </button>
+
+              {sandboxValid && (
+                <div className="valid-indicator">✓ 路径有效</div>
+              )}
+            </div>
+
+            {/* 基础配置 */}
             <div className="config-section">
               <h3>基础配置</h3>
               <div className="config-item">
                 <label>Gateway 端口</label>
                 <input type="number" defaultValue={status.gatewayPort} />
               </div>
-              <div className="config-item">
-                <label>默认模型</label>
-                <select>
-                  <option>Claude Sonnet</option>
-                  <option>Claude Haiku</option>
-                </select>
-              </div>
             </div>
 
+            {/* 守护配置 */}
             <div className="config-section">
-              <h3>通道配置</h3>
+              <h3>🛡️ 守护配置</h3>
               <div className="channel-toggle">
-                <span>Telegram</span>
-                <input type="checkbox" />
+                <span>启用守护</span>
+                <input
+                  type="checkbox"
+                  checked={guard.enabled}
+                  onChange={toggleGuard}
+                />
               </div>
-              <div className="channel-toggle">
-                <span>Discord</span>
-                <input type="checkbox" />
-              </div>
-              <div className="channel-toggle">
-                <span>QQ</span>
-                <input type="checkbox" />
+              <div className="config-item">
+                <label>检查间隔 (秒)</label>
+                <input type="number" defaultValue="10" />
               </div>
             </div>
 
