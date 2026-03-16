@@ -221,7 +221,7 @@ async fn start_gateway(state: Arc<GuardState>) -> Result<(), String> {
     }
     
     // 构建命令
-    let cmd = if use_local {
+    let _cmd = if use_local {
         // 使用 cmd /c 来运行，避免 PowerShell 转义问题
         let node_cmd = node_path.replace("\\", "\\\\");
         let openclaw_cmd = openclaw_path.replace("\\", "\\\\");
@@ -990,80 +990,71 @@ async fn install_openclaw() -> Result<(), String> {
     }
 }
 
-// 开机自启动命令 - 使用 PowerShell 调用管理员权限
+// 开机自启动命令 - 使用注册表方式
 #[tauri::command]
 async fn get_autostart_enabled() -> Result<bool, String> {
-    // 先检查任务计划
-    let task_output = tokio::process::Command::new("schtasks")
-        .args(["/Query", "/TN", "AClaw_AutoStart"])
-        .output()
-        .await;
-    
-    if let Ok(output) = task_output {
-        if output.status.success() {
-            return Ok(true);
-        }
-    }
-    
-    // 检查注册表
-    let reg_output = tokio::process::Command::new("reg")
+    // 检查注册表中是否存在 AClaw 启动项
+    let result = tokio::process::Command::new("reg")
         .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "AClaw"])
         .output()
         .await
         .map_err(|e| e.to_string())?;
-    
-    Ok(reg_output.status.success())
+
+    Ok(result.status.success())
 }
 
 #[tauri::command]
 async fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
     let exe_path = std::env::current_exe()
         .map_err(|e| format!("获取程序路径失败: {}", e))?;
-    
+
     let exe_path_str = exe_path.to_string_lossy().to_string();
-    
-    // 先清理旧的设置
+
+    // 先删除旧的注册表项
+    let _ = tokio::process::Command::new("reg")
+        .args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "AClaw", "/F"])
+        .output()
+        .await;
+
+    // 同时清理任务计划（如果之前创建过）
     let _ = tokio::process::Command::new("schtasks")
         .args(["/Delete", "/TN", "AClaw_AutoStart", "/F"])
         .output()
         .await;
-    
+
+    let _ = tokio::process::Command::new("schtasks")
+        .args(["/Delete", "/TN", "AClaw_Login", "/F"])
+        .output()
+        .await;
+
     if enabled {
-        // 静默尝试创建任务计划（不需要管理员权限的用户级任务）
-        let runas_script = format!(
-            r#"schtasks /Create /TN "AClaw_AutoStart" /SC ONLOGON /TR "\"{}\"" /F"#,
+        // 使用 PowerShell 调用 reg 命令添加注册表启动项
+        let ps_script = format!(
+            "reg add 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' /v AClaw /t REG_SZ /d '{}' /f",
             exe_path_str
         );
-        
-        let result = tokio::process::Command::new("cmd")
-            .args(["/C", &runas_script])
+
+        let result = tokio::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script])
             .output()
             .await;
-        
-        // 等待一下
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        
-        // 验证
-        let check = tokio::process::Command::new("schtasks")
-            .args(["/Query", "/TN", "AClaw_AutoStart"])
-            .output()
-            .await;
-        
-        let success = check.map(|c| c.status.success()).unwrap_or(false);
-        write_log(&format!("开机自启动: {}", if success { "已开启" } else { "开启失败（需要管理员权限）" }));
-        
+
+        let success = result.as_ref().map(|r| r.status.success()).unwrap_or(false);
+
+        if success {
+            write_log("开机自启动: 已开启 (用户登录后启动)");
+        } else {
+            let stderr = if let Ok(output) = &result {
+                String::from_utf8_lossy(&output.stderr).to_string()
+            } else {
+                String::from("命令执行失败")
+            };
+            write_log(&format!("开机自启动: 开启失败 - {}", stderr));
+        }
+
         Ok(success)
     } else {
-        // 关闭开机自启动
-        let ps_script = r#"Unregister-ScheduledTask -TaskName "AClaw_AutoStart" -Confirm:$false"#;
-        
-        let _ = tokio::process::Command::new("powershell")
-            .args(["-ExecutionPolicy", "Bypass", "-Command", ps_script])
-            .output()
-            .await;
-        
         write_log("开机自启动: 已关闭");
-        
         Ok(true)
     }
 }
@@ -1081,6 +1072,7 @@ fn create_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 // 发送托盘通知
+#[allow(dead_code)]
 fn send_notification(app: &AppHandle, title: &str, body: &str) {
     use tauri::Emitter;
     let _ = app.emit("show-notification", serde_json::json!({
