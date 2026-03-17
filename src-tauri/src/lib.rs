@@ -13,6 +13,9 @@ use tauri::{
 use tokio::sync::Mutex;
 use tokio::time::Duration;
 
+// Windows API for creating hidden processes - we use std::os::windows::process::CommandExt instead
+// of direct Windows API calls for simplicity and safety
+
 // 日志文件路径
 fn get_log_path() -> PathBuf {
     let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".to_string());
@@ -38,6 +41,105 @@ fn write_log(msg: &str) {
         let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
         let _ = writeln!(file, "[{}] {}", timestamp, msg);
     }
+}
+
+/// 使用 Windows API 创建无窗口进程
+#[cfg(windows)]
+fn spawn_hidden_process(executable: &str, args: &[&str]) -> Result<(), String> {
+    use std::process::Command;
+
+    // 构建命令行
+    let command_line = if args.is_empty() {
+        executable.to_string()
+    } else {
+        format!("{} {}", executable, args.join(" "))
+    };
+
+    write_log(&format!("启动无窗口进程: {}", command_line));
+
+    // 使用 std::process::Command 配合 CREATE_NO_WINDOW 标志
+    let mut cmd = Command::new(executable);
+    cmd.args(args);
+
+    // 设置创建标志为 CREATE_NO_WINDOW (0x08000000)
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW_FLAG: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW_FLAG);
+    }
+
+    // 启动进程
+    match cmd.spawn() {
+        Ok(child) => {
+            write_log(&format!("进程已启动，PID: {:?}", child.id()));
+            // 不等待进程结束，让它在后台运行
+            Ok(())
+        }
+        Err(e) => {
+            let msg = format!("启动进程失败: {}", e);
+            write_log(&msg);
+            Err(msg)
+        }
+    }
+}
+
+/// 非 Windows 平台的 fallback 实现
+#[cfg(not(windows))]
+fn spawn_hidden_process(executable: &str, args: &[&str]) -> Result<(), String> {
+    use std::process::Command;
+
+    let mut cmd = Command::new(executable);
+    cmd.args(args);
+
+    match cmd.spawn() {
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("启动进程失败: {}", e)),
+    }
+}
+
+/// 使用 Windows API 执行命令并等待结果（无窗口）
+#[cfg(windows)]
+fn run_hidden_command(executable: &str, args: &[&str]) -> Result<std::process::Output, String> {
+    use std::process::{Command, Stdio};
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW_FLAG: u32 = 0x08000000;
+
+    let output = Command::new(executable)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW_FLAG)
+        .output()
+        .map_err(|e| format!("执行命令失败: {}", e))?;
+
+    Ok(output)
+}
+
+/// 非 Windows 平台的 fallback
+#[cfg(not(windows))]
+fn run_hidden_command(executable: &str, args: &[&str]) -> Result<std::process::Output, String> {
+    use std::process::{Command, Stdio};
+
+    let output = Command::new(executable)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("执行命令失败: {}", e))?;
+
+    Ok(output)
+}
+
+/// 异步版本的无窗口命令执行（在阻塞线程池中运行）
+async fn run_hidden_command_async(executable: String, args: Vec<String>) -> Result<std::process::Output, String> {
+    tokio::task::spawn_blocking(move || {
+        let args_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        run_hidden_command(&executable, &args_refs)
+    })
+    .await
+    .map_err(|e| format!("任务执行失败: {}", e))?
 }
 
 // 沙盒/便携模式配置
@@ -231,130 +333,83 @@ async fn start_gateway(state: Arc<GuardState>) -> Result<(), String> {
     };
     
 
+    // 使用无窗口进程启动方式
     if use_local {
-        // 使用 PowerShell Start-Process -WindowStyle Hidden 静默启动
-        let node_exe = local_node.to_string_lossy();
-        let openclaw_mjs = local_openclaw.to_string_lossy();
+        let node_exe = local_node.to_string_lossy().to_string();
+        let openclaw_mjs = local_openclaw.to_string_lossy().to_string();
 
-        // 修复 ArgumentList 格式：使用 @() 数组语法
-        let ps_cmd = format!(
-            "Start-Process -FilePath '{}' -ArgumentList @('{}','gateway','--port','18789') -WindowStyle Hidden -PassThru",
-            node_exe, openclaw_mjs
-        );
-
-        write_log(&format!("启动命令(隐藏): {}", ps_cmd));
-
-        let output = tokio::process::Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
-            .output()
-            .await
-            .map_err(|e| {
-                let msg = format!("启动 Gateway 失败: {}", e);
-                write_log(&msg);
-                msg
-            })?;
-
-        if output.status.success() {
-            write_log("Gateway 进程已启动(隐藏)");
-            Ok(())
-        } else {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let msg = format!("启动失败: {}", stderr);
-            write_log(&msg);
-            Err(msg)
-        }
+        // 使用 Windows API 启动无窗口进程
+        spawn_hidden_process(
+            &node_exe,
+            &[&openclaw_mjs, "gateway", "--port", "18789"]
+        )
     } else {
-        let output = tokio::process::Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", "Start-Process openclaw -ArgumentList @('gateway','--port','18789') -WindowStyle Hidden"])
-            .output()
-            .await
-            .map_err(|e| {
-                let msg = format!("启动 Gateway 失败: {}", e);
-                write_log(&msg);
-                msg
-            })?;
-        
-        if output.status.success() {
-            write_log("Gateway 启动成功(静默)");
-            Ok(())
-        } else {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let msg = format!("启动失败: stdout={}, stderr={}", stdout, stderr);
-            write_log(&msg);
-            Err(msg)
-        }
+        // 系统安装模式：使用 openclaw 命令
+        spawn_hidden_process(
+            "openclaw",
+            &["gateway", "--port", "18789"]
+        )
     }
 }
 
-// 停止 Gateway
+// 停止 Gateway - 快速模式（只停止特定端口进程）
 async fn stop_gateway(state: Arc<GuardState>) -> Result<(), String> {
-    let app_dir = get_app_dir();
-    let local_openclaw = app_dir.join("openclaw").join("node_modules").join("openclaw").join("openclaw.mjs");
-    
-    // 检查本地是否存在便携版
-    let use_local = local_openclaw.exists();
-    
-    let openclaw_path = if use_local {
-        local_openclaw.to_string_lossy().to_string()
-    } else {
-        "openclaw".to_string()
-    };
-    
     write_log("手动停止 Gateway，设置守护 bypass");
-    
+
     // 先设置守护 bypass = true（跳过守护检测）
     {
         let mut bypass = state.guard_bypass.lock().await;
         *bypass = true;
         write_log("守护已设置为 bypass 模式");
     }
-    
-    // 首先尝试使用 openclaw gateway stop 命令（静默执行，不显示窗口）
-    if use_local {
-        let node_path = app_dir.join("node").join("node.exe").to_string_lossy().to_string();
-        let _ = tokio::process::Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &format!("& '{}' '{}' gateway stop", node_path, openclaw_path)])
-            .output()
-            .await;
-    } else {
-        let _ = tokio::process::Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", "openclaw gateway stop"])
-            .output()
-            .await;
-    }
 
-    // 等待一下
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // 精确终止：只杀死占用 18789 端口的进程
+    let kill_result = tokio::task::spawn_blocking(|| {
+        use std::process::Command;
 
-    // 直接通过端口终止进程（静默执行）
-    let kill_result = tokio::process::Command::new("powershell")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command",
-            "$p = netstat -ano | findstr ':18789.*LISTENING' | select -First 1; if($p -match '\\s(\\d+)\\s*$'){ taskkill /F /PID $Matches[1] }"])
-        .output()
-        .await;
-    
+        // 步骤1：查找占用 18789 端口的 PID
+        let output = Command::new("cmd")
+            .args(["/c", "netstat -ano | findstr :18789 | findstr LISTENING"])
+            .output()?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+
+        // 提取 PID（最后一列）
+        if let Some(line) = stdout.lines().next() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if let Some(pid_str) = parts.last() {
+                if let Ok(pid) = pid_str.parse::<u32>() {
+                    // 步骤2：只终止该特定 PID
+                    let kill_result = Command::new("taskkill")
+                        .args(["/F", "/PID", &pid.to_string(), "/T"])
+                        .output()?;
+
+                    let kill_stdout = String::from_utf8_lossy(&kill_result.stdout);
+                    return Ok::<String, std::io::Error>(kill_stdout.to_string());
+                }
+            }
+        }
+        Ok::<String, std::io::Error>("未找到占用18789端口的进程".to_string())
+    })
+    .await;
+
     match kill_result {
-        Ok(output) => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            write_log(&format!("停止结果: {}", stdout));
-        }
-        Err(e) => {
-            write_log(&format!("停止命令执行失败: {}", e));
-        }
+        Ok(Ok(msg)) => write_log(&format!("停止结果: {}", msg)),
+        Ok(Err(e)) => write_log(&format!("停止命令执行失败: {}", e)),
+        Err(e) => write_log(&format!("任务执行失败: {}", e)),
     }
-    
-    write_log("Gateway 已停止，守护 bypass 已开启");
+
+    write_log("Gateway 已停止（精确模式）");
     Ok(())
 }
 
 async fn guard_monitor_task(state: Arc<GuardState>) {
-    // 基础等待时间（秒）- 启动后等待时间
-    const INITIAL_WAIT_SECS: u64 = 30;
-    // 最大等待时间（秒）- 渐进式增加到这个上限
-    const MAX_WAIT_SECS: u64 = 120;
+    // 手动启动需要30秒检查，守护进程应等待35秒后再介入（避免冲突）
+    const INITIAL_WAIT_SECS: u64 = 35;
+    // 最大等待时间45秒
+    const MAX_WAIT_SECS: u64 = 45;
     // 检查间隔（秒）
-    const CHECK_INTERVAL_SECS: u64 = 10;
+    const CHECK_INTERVAL_SECS: u64 = 5;
 
     loop {
         tokio::time::sleep(Duration::from_secs(CHECK_INTERVAL_SECS)).await;
@@ -380,9 +435,9 @@ async fn guard_monitor_task(state: Arc<GuardState>) {
         let last_start_time = *state.last_start_time.lock().await;
         let consecutive_failures = *state.consecutive_failures.lock().await;
 
-        // 计算等待时间：基础等待 + 渐进增加（连续失败越多，等待越久）
+        // 快速模式：每次失败只增加5秒等待（原30秒）
         let wait_time = std::cmp::min(
-            INITIAL_WAIT_SECS + (consecutive_failures as u64) * 30,
+            INITIAL_WAIT_SECS + (consecutive_failures as u64) * 5,
             MAX_WAIT_SECS
         );
 
@@ -557,12 +612,12 @@ async fn run_diagnostics(state: State<'_, Arc<GuardState>>) -> Result<Diagnostic
         });
     }
 
-    // 2. 检查端口占用（使用 PowerShell 隐藏窗口）
+    // 2. 检查端口占用（无窗口执行）
     let port = config.gateway_port;
-    let port_check = tokio::process::Command::new("powershell")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", "netstat -ano"])
-        .output()
-        .await;
+    let port_check = tokio::task::spawn_blocking(move || {
+        run_hidden_command("netstat", &["-ano"])
+    }).await
+    .map_err(|e| format!("任务执行失败: {}", e))?;
 
     if let Ok(output) = port_check {
         let output_str = String::from_utf8_lossy(&output.stdout);
@@ -708,11 +763,11 @@ async fn fix_issue(state: State<'_, Arc<GuardState>>, issue_code: String) -> Res
                         if let Ok(pid) = pid_str.parse::<u32>() {
                             if pid > 0 {
                                 write_log(&format!("杀死占用端口 {} 的进程 PID: {}", port, pid));
-                                // 使用 PowerShell 隐藏窗口执行 taskkill
-                                let _ = tokio::process::Command::new("powershell")
-                                    .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &format!("taskkill /F /PID {}", pid)])
-                                    .output()
-                                    .await;
+                                // 无窗口执行 taskkill
+                                let _ = run_hidden_command_async(
+                                    "taskkill".to_string(),
+                                    vec!["/F".to_string(), "/PID".to_string(), pid.to_string()]
+                                ).await;
                             }
                         }
                     }
@@ -785,19 +840,19 @@ async fn get_openclaw_version() -> Result<String, String> {
     // 检查本地是否存在便携版
     let use_local = local_node.exists() && local_openclaw.exists();
 
-    // 使用 PowerShell -WindowStyle Hidden 隐藏控制台窗口
+    // 无窗口执行获取版本命令
     let output = if use_local {
-        let node_path = local_node.to_string_lossy();
-        let openclaw_path = local_openclaw.to_string_lossy();
-        tokio::process::Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &format!("& '{}' '{}' --version", node_path, openclaw_path)])
-            .output()
-            .await
+        let node_path = local_node.to_string_lossy().to_string();
+        let openclaw_path = local_openclaw.to_string_lossy().to_string();
+        run_hidden_command_async(
+            node_path,
+            vec![openclaw_path, "--version".to_string()]
+        ).await
     } else {
-        tokio::process::Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", "openclaw --version"])
-            .output()
-            .await
+        run_hidden_command_async(
+            "openclaw".to_string(),
+            vec!["--version".to_string()]
+        ).await
     };
 
     match output {
@@ -844,64 +899,42 @@ async fn start_gateway_command(state: State<'_, Arc<GuardState>>) -> Result<(), 
         return Err(start_result.err().unwrap());
     }
 
-    // 延迟检查启动结果（快速检查 + 渐进式等待）
-    // 注意：这里不阻塞命令返回，而是在后台异步检查后发送事件
+    // 渐进式启动检查（避免过早报告失败）
     let state_clone = state.inner().clone();
     let app_handle = state.app_handle.lock().await.clone();
     tauri::async_runtime::spawn(async move {
-        // 快速检查策略：立即检查1次，然后等待后检查2次
-        let mut actually_running: bool;
+        // 分阶段检查：10秒、20秒、30秒，避免过早判定失败
+        let check_intervals = [10, 10, 10]; // 总共30秒
+        let mut total_wait = 0;
 
-        // 第1次：等待5秒后检查（Gateway 通常在这个时间内启动）
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        {
+        for (i, wait_sec) in check_intervals.iter().enumerate() {
+            tokio::time::sleep(Duration::from_secs(*wait_sec)).await;
+            total_wait += wait_sec;
+
             let config = state_clone.config.lock().await.clone();
-            actually_running = check_gateway_running(&config.gateway_url).await;
-        }
+            let actually_running = check_gateway_running(&config.gateway_url).await;
 
-        if actually_running {
-            // 启动成功
-            write_log("启动确认：Gateway 已成功启动，发送事件");
-            if let Some(handle) = app_handle.as_ref() {
-                let _ = handle.emit("gateway-started", ());
+            if actually_running {
+                write_log(&format!("启动确认：Gateway 已成功启动（等待{}秒）", total_wait));
+                if let Some(handle) = app_handle.as_ref() {
+                    let _ = handle.emit("gateway-started", ());
+                }
+                return;
             }
-            return;
-        }
 
-        // 第2次：如果还没启动，等3秒再检查
-        write_log("启动确认：第1次检查 Gateway 未运行，等待3秒...");
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        {
-            let config = state_clone.config.lock().await.clone();
-            actually_running = check_gateway_running(&config.gateway_url).await;
-        }
-
-        if actually_running {
-            write_log("启动确认：Gateway 已成功启动（第2次检查），发送事件");
-            if let Some(handle) = app_handle.as_ref() {
-                let _ = handle.emit("gateway-started", ());
+            // 中间状态：发送进度事件，让前端显示"启动中..."
+            if i < check_intervals.len() - 1 {
+                write_log(&format!("启动确认：等待中（{}秒/30秒）...", total_wait));
+                if let Some(handle) = app_handle.as_ref() {
+                    let _ = handle.emit("gateway-starting", total_wait);
+                }
             }
-            return;
         }
 
-        // 第3次：如果还没启动，再等3秒（最后一次尝试）
-        write_log("启动确认：第2次检查 Gateway 未运行，等待3秒...");
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        {
-            let config = state_clone.config.lock().await.clone();
-            actually_running = check_gateway_running(&config.gateway_url).await;
-        }
-
-        if actually_running {
-            write_log("启动确认：Gateway 已成功启动（第3次检查），发送事件");
-            if let Some(handle) = app_handle.as_ref() {
-                let _ = handle.emit("gateway-started", ());
-            }
-        } else {
-            write_log("启动确认：Gateway 启动失败");
-            if let Some(handle) = app_handle.as_ref() {
-                let _ = handle.emit("gateway-failed", ());
-            }
+        // 30秒后仍失败，才报告失败
+        write_log("启动确认：Gateway 启动失败（30秒超时）");
+        if let Some(handle) = app_handle.as_ref() {
+            let _ = handle.emit("gateway-failed", ());
         }
     });
 
@@ -1028,16 +1061,18 @@ async fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
         .await;
 
     if enabled {
-        // 使用 PowerShell 调用 reg 命令添加注册表启动项
-        let ps_script = format!(
-            "reg add 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' /v AClaw /t REG_SZ /d '{}' /f",
-            exe_path_str
-        );
-
-        let result = tokio::process::Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script])
-            .output()
-            .await;
+        // 无窗口执行 reg 命令添加注册表启动项
+        let result = run_hidden_command_async(
+            "reg".to_string(),
+            vec![
+                "add".to_string(),
+                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run".to_string(),
+                "/v".to_string(), "AClaw".to_string(),
+                "/t".to_string(), "REG_SZ".to_string(),
+                "/d".to_string(), exe_path_str,
+                "/f".to_string()
+            ]
+        ).await;
 
         let success = result.as_ref().map(|r| r.status.success()).unwrap_or(false);
 
@@ -1097,13 +1132,6 @@ pub fn run() {
     
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            write_log("检测到多开尝试，显示已有窗口");
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
-        }))
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // 当尝试启动第二个实例时，显示并聚焦现有窗口
             write_log("检测到多开尝试，显示已有窗口");

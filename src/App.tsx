@@ -336,6 +336,11 @@ function App() {
 
     // Listen for gateway started/stopped events to update loading state
     // 注意：不再调用 checkStatus()，因为它会设置 loading=true 导致按钮闪烁
+    // 监听启动进度事件
+    listen('gateway-starting', () => {
+      setOperation('start');
+      setLoading(false); // 避免显示"检测中"
+    });
     listen('gateway-started', () => {
       setStatus(prev => ({ ...prev, running: true, installed: true, error: null }));
       setLoading(false);
@@ -347,7 +352,7 @@ function App() {
       setOperation(null);
     });
     listen('gateway-failed', () => {
-      setStatus(prev => ({ ...prev, error: '启动失败' }));
+      setStatus(prev => ({ ...prev, error: '启动失败', running: false }));
       setLoading(false);
       setOperation(null);
     });
@@ -509,13 +514,13 @@ function App() {
     setStatus(prev => ({ ...prev, error: null })); // 清除之前的错误
     try {
       await invoke('start_gateway_command');
-      // 后备超时：30秒后强制重置状态（防止事件未触发）
+      // 后备超时：35秒后强制重置状态（后端最多30秒检测，留5秒缓冲）
       setTimeout(() => {
         setLoading(false);
         setOperation(null);
         // 超时后检查实际状态
         checkStatus();
-      }, 20000);
+      }, 35000);
     } catch (e) {
       console.error('Failed to start:', e);
       setLoading(false);
@@ -531,12 +536,12 @@ function App() {
     setOperation('stop');
     try {
       await invoke('stop_gateway_command');
-      // 后备超时：30秒后强制重置状态（防止事件未触发）
+      // 后备超时：10秒后强制重置状态（停止通常很快）
       setTimeout(() => {
         setLoading(false);
         setOperation(null);
         checkStatus();
-      }, 20000);
+      }, 10000);
     } catch (e) {
       console.error('Failed to stop:', e);
       setLoading(false);
@@ -561,7 +566,7 @@ function App() {
                 {status.error ? '❌' : (status.running ? '✅' : '⏹️')}
               </div>
               <div className="big-status-text">
-                {status.error || (loading ? '检测中...' : (status.running ? '运行正常' : '未运行'))}
+                {status.error || (operation === 'start' ? '启动中...' : (loading ? '检测中...' : (status.running ? '运行正常' : '未运行')))}
               </div>
               {status.running && <div className="big-status-version">{status.version}</div>}
             </div>
@@ -570,7 +575,7 @@ function App() {
               <div className="status-item">
                 <span className="label">运行状态</span>
                 <span className={`value ${status.running ? 'success' : (status.error ? 'error' : 'warning')}`}>
-                  {status.error || (loading ? '检测中...' : (status.running ? '运行中' : '未运行'))}
+                  {status.error || (operation === 'start' ? '启动中...' : (loading ? '检测中...' : (status.running ? '运行中' : '未运行')))}
                 </span>
               </div>
               <div className="status-item">
@@ -595,7 +600,7 @@ function App() {
                 <button
                   className="btn-primary"
                   onClick={handleStart}
-                  disabled={loading}
+                  disabled={loading || operation === 'start'}
                 >
                   {operation === 'start' ? '启动中...' : (loading ? '检测中...' : '启动')}
                 </button>
@@ -603,7 +608,7 @@ function App() {
                 <button
                   className="btn-warning"
                   onClick={handleStop}
-                  disabled={loading}
+                  disabled={loading || operation === 'stop'}
                 >
                   {operation === 'stop' ? '停止中...' : (loading ? '检测中...' : '停止')}
                 </button>
