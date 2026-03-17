@@ -1,33 +1,123 @@
+# ============================
 # Dependencies
+# ============================
 node_modules/
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
 
-# Build output
+# ============================
+# Build Output
+# ============================
 dist/
-target/
+build/
+*.tsbuildinfo
 
+# Rust/Cargo Build Output
+target/
+**/*.rs.bk
+*.rlib
+*.rmeta
+src-tauri/target/
+src-tauri/Cargo.lock
+
+# Windows Build Artifacts
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.obj
+*.o
+*.ilk
+
+# ============================
 # Logs
+# ============================
 *.log
 logs/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+lerna-debug.log*
 
-# OS files
+# ============================
+# OS Files
+# ============================
 .DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
 Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
 
-# IDE
+# ============================
+# IDE & Editors
+# ============================
 .idea/
 .vscode/
 *.swp
 *.swo
+*~
+*.sublime-workspace
+*.sublime-project
+.vs/
+*.user
+*.userosscache
+*.sln.docstates
 
-# Tauri
-src-tauri/target/
-src-tauri/Cargo.lock
-
-# Environment
+# ============================
+# Environment & Secrets
+# ============================
 .env
 .env.local
 .env.*.local
+.env.development
+.env.test
+.env.production
+*.pem
+*.key
+secrets.json
+credentials.json
 
-# Temporary files
+# ============================
+# Temporary & Cache Files
+# ============================
 *.tmp
 *.temp
+.cache/
+.parcel-cache/
+.eslintcache
+.stylelintcache
+*.pid
+*.seed
+*.pid.lock
+
+# ============================
+# Tauri Generated Files
+# ============================
+src-tauri/gen/
+src-tauri/WixTools/
+
+# ============================
+# Testing
+# ============================
+coverage/
+.nyc_output/
+*.lcov
+
+# ============================
+# Deployment
+# ============================
+.vercel
+.netlify
+
+# ============================
+# Misc
+# ============================
+*.tgz
+*.tar.gz
+*.zip
